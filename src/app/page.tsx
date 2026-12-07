@@ -75,7 +75,7 @@ function normalizeCode(val: string | number | null | undefined): string {
 }
 
 function normalizeStudentNo(val: string): string {
-  return val.replace(/\D/g, '').slice(0, 11);
+  return val.replace(/\D/g, '').slice(0, 9);
 }
 
 function formatRemaining(expiresAt: string | null, nowMs: number): string | null {
@@ -550,10 +550,10 @@ export default function HomePage() {
     const cleanName = form.fullName.trim();
     const cleanNote = form.note.trim();
 
-    if (cleanNo.length !== 11) {
+    if (cleanNo.length !== 9) {
       setFeedback({
         type: 'error',
-        text: `Hatalı — Öğrenci numarası 11 haneli sayı olmalıdır (Girilen: ${cleanNo.length} hane).`,
+        text: `Hatalı — Öğrenci numarası 9 haneli sayı olmalıdır (Girilen: ${cleanNo.length} hane).`,
       });
       return;
     }
@@ -997,7 +997,7 @@ export default function HomePage() {
                           <input
                             type="text"
                             inputMode="numeric"
-                            maxLength={11}
+                            maxLength={9}
                             placeholder="Öğrenci No (11 hane)"
                             value={entryForm.studentNo}
                             onChange={(e) =>
