@@ -40,6 +40,14 @@ type AssignmentRow = {
   profiles?: { full_name: string } | null;
 };
 
+type ScheduleRow = {
+  id: string;
+  title: string;
+  location: string | null;
+  starts_at: string;
+  reminder_sent: boolean;
+};
+
 type EntryFormState = {
   code: string;
   studentNo: string;
@@ -95,6 +103,17 @@ function escapeHtml(val: string | number | null | undefined): string {
     .replace(/"/g, '&quot;');
 }
 
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
 export default function HomePage() {
   const [userId, setUserId] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -109,6 +128,7 @@ export default function HomePage() {
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [logs, setLogs] = useState<AttendanceRow[]>([]);
   const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
+  const [schedules, setSchedules] = useState<ScheduleRow[]>([]);
   const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
 
   const [newTitle, setNewTitle] = useState('');
@@ -117,6 +137,14 @@ export default function HomePage() {
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<FeedbackState>(null);
   const [nowMs, setNowMs] = useState<number>(0);
+
+  const [schedTitle, setSchedTitle] = useState('');
+  const [schedLocation, setSchedLocation] = useState('');
+  const [schedStartsAt, setSchedStartsAt] = useState('');
+  const [savingSchedule, setSavingSchedule] = useState(false);
+
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [enablingPush, setEnablingPush] = useState(false);
 
   const [entryMap, setEntryMap] = useState<Record<string, EntryFormState>>({});
   const [savingSessionId, setSavingSessionId] = useState<string | null>(null);
@@ -143,6 +171,17 @@ export default function HomePage() {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then(async (reg) => {
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) setPushEnabled(true);
+      })
+      .catch(() => {});
   }, []);
 
   const loadAppData = useCallback(async (uid: string) => {
@@ -173,6 +212,12 @@ export default function HomePage() {
       .select('id, production_name, category, title, user_id, profiles(full_name)')
       .order('created_at', { ascending: false });
     if (assigns) setAssignments(assigns as unknown as AssignmentRow[]);
+
+    const { data: scheds } = await supabase
+      .from('rehearsal_schedules')
+      .select('*')
+      .order('starts_at', { ascending: true });
+    if (scheds) setSchedules(scheds as ScheduleRow[]);
 
     const { data: members } = await supabase
       .from('profiles')
@@ -211,7 +256,7 @@ export default function HomePage() {
   }, [loadAppData]);
 
   useEffect(() => {
-    if (!userId || nowMs === 0) return;
+    if (!userId) return;
 
     const channel = supabase
       .channel('tiyatro-realtime-sync')
@@ -228,6 +273,11 @@ export default function HomePage() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'assignments' },
+        () => loadAppData(userId)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'rehearsal_schedules' },
         () => loadAppData(userId)
       )
       .on(
@@ -259,6 +309,100 @@ export default function HomePage() {
         .eq('id', s.id);
     });
   }, [sessions, nowMs, userId]);
+
+  async function handleEnableNotifications() {
+    if (!userId || enablingPush) return;
+
+    if (typeof window === 'undefined' || !('Notification' in window) || !('serviceWorker' in navigator)) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — Bu tarayıcı bildirimleri desteklemiyor. iOS için önce Ana Ekrana Ekle yapmalısın.',
+      });
+      return;
+    }
+
+    const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+    if (!vapidPublicKey) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — VAPID anahtarı ayarlanmamış.',
+      });
+      return;
+    }
+
+    setEnablingPush(true);
+    setFeedback(null);
+
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        setFeedback({
+          type: 'error',
+          text: 'Bildirim izni verilmedi. Tarayıcı veya telefon ayarlarından izin verebilirsin.',
+        });
+        setEnablingPush(false);
+        return;
+      }
+
+      const registration = await navigator.serviceWorker.ready;
+      let subscription = await registration.pushManager.getSubscription();
+
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+        });
+      }
+
+      const subJson = subscription.toJSON();
+      const endpoint = subJson.endpoint;
+      const p256dh = subJson.keys?.p256dh;
+      const auth = subJson.keys?.auth;
+
+      if (!endpoint || !p256dh || !auth) {
+        throw new Error('Cihaz abonelik anahtarları alınamadı.');
+      }
+
+      const { error } = await supabase.from('push_subscriptions').upsert(
+        {
+          user_id: userId,
+          endpoint,
+          p256dh,
+          auth,
+        },
+        { onConflict: 'endpoint' }
+      );
+
+      if (error) throw error;
+
+      setPushEnabled(true);
+      setFeedback({
+        type: 'success',
+        text: 'Başarılı — Uygulama bildirimleri bu cihaz için aktif edildi!',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          'Hatalı — Bildirimler açılamadı: ' +
+          (err instanceof Error ? err.message : 'Bilinmeyen hata'),
+      });
+    } finally {
+      setEnablingPush(false);
+    }
+  }
+
+  async function triggerInstantPush(title: string, body: string) {
+    try {
+      await fetch('/api/push/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, body, url: '/' }),
+      });
+    } catch {
+      // Sessiz geç
+    }
+  }
 
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
@@ -304,6 +448,7 @@ export default function HomePage() {
     setCreatingSession(true);
     setFeedback(null);
 
+    const sessionTitle = newTitle.trim();
     const today = new Date().toISOString().slice(0, 10);
     const joinCode = generateSixDigitCode();
     const expiresAt =
@@ -314,7 +459,7 @@ export default function HomePage() {
     const { data, error } = await supabase
       .from('rehearsal_sessions')
       .insert({
-        title: newTitle.trim(),
+        title: sessionTitle,
         session_date: today,
         status: 'open',
         created_by: userId,
@@ -335,11 +480,63 @@ export default function HomePage() {
       setSessions((prev) => [data as SessionRow, ...prev]);
     }
     setNewTitle('');
+
+    await triggerInstantPush(
+      'Yeni Prova Yoklaması Açıldı!',
+      `${sessionTitle} yoklaması başladı. Uygulamaya girip yoklamanı verebilirsin.`
+    );
+
     setFeedback({
       type: 'success',
-      text: `Başarılı — Yoklama açıldı. 6 Haneli Kod: ${joinCode}`,
+      text: `Başarılı — Yoklama açıldı ve üyelere bildirim gönderildi. 6 Haneli Kod: ${joinCode}`,
     });
     await loadAppData(userId);
+  }
+
+  async function handleCreateSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isDirector || !schedTitle.trim() || !schedStartsAt || !userId || savingSchedule) return;
+
+    setSavingSchedule(true);
+    setFeedback(null);
+
+    const isoStart = new Date(schedStartsAt).toISOString();
+    const { data, error } = await supabase
+      .from('rehearsal_schedules')
+      .insert({
+        title: schedTitle.trim(),
+        location: schedLocation.trim() || null,
+        starts_at: isoStart,
+        reminder_sent: false,
+        created_by: userId,
+      })
+      .select('*')
+      .single();
+
+    setSavingSchedule(false);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Prova takvime eklenemedi: ' + error.message });
+      return;
+    }
+
+    if (data) {
+      setSchedules((prev) => [...prev, data as ScheduleRow]);
+    }
+    setSchedTitle('');
+    setSchedLocation('');
+    setSchedStartsAt('');
+    setFeedback({
+      type: 'success',
+      text: 'Başarılı — Prova takvime eklendi. Saatine 1 saat kala otomatik bildirim gidecek.',
+    });
+    await loadAppData(userId);
+  }
+
+  async function handleDeleteSchedule(id: string) {
+    if (!isDirector || !userId) return;
+    await supabase.from('rehearsal_schedules').delete().eq('id', id);
+    setSchedules((prev) => prev.filter((item) => item.id !== id));
   }
 
   async function handleDeleteSession(sessionId: string) {
@@ -389,6 +586,13 @@ export default function HomePage() {
     if (error) {
       setFeedback({ type: 'error', text: 'Hatalı İşlem — Durum güncellenemedi: ' + error.message });
       return;
+    }
+
+    if (nextStatus === 'open') {
+      await triggerInstantPush(
+        'Prova Yoklaması Tekrar Açıldı!',
+        `${session.title} yoklaması tekrar aktif.`
+      );
     }
 
     setSessions((prev) =>
@@ -689,7 +893,7 @@ export default function HomePage() {
             <img
               src="/logo.png"
               alt="İYTE OYUNCULARI MOBİL Logo"
-              className="w-12 h-12 rounded-xl shrink-0"
+              className="w-12 h-12 rounded-full object-cover bg-white border border-red-800/70 shrink-0"
             />
             <div>
               <p className="text-xs uppercase tracking-wider text-rose-400 font-semibold">
@@ -766,7 +970,7 @@ export default function HomePage() {
             <img
               src="/logo.png"
               alt="İYTE OYUNCULARI MOBİL Logo"
-              className="w-10 h-10 rounded-xl shrink-0"
+              className="w-10 h-10 rounded-full object-cover bg-white border border-red-800/70 shrink-0"
             />
             <div>
               <h1 className="font-bold text-base sm:text-lg leading-tight">
@@ -788,12 +992,31 @@ export default function HomePage() {
               </p>
             </div>
           </div>
-          <button
-            onClick={() => supabase.auth.signOut()}
-            className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
-          >
-            Çıkış
-          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleEnableNotifications}
+              disabled={enablingPush}
+              className={`text-xs px-3 py-1.5 rounded-lg font-medium border transition ${
+                pushEnabled
+                  ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                  : 'bg-red-600/20 border-red-500/50 text-rose-300 hover:bg-red-600/30'
+              }`}
+            >
+              {enablingPush
+                ? 'Açılıyor...'
+                : pushEnabled
+                ? 'Bildirimler Açık'
+                : 'Bildirimleri Aç'}
+            </button>
+            <button
+              onClick={() => supabase.auth.signOut()}
+              className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
+            >
+              Çıkış
+            </button>
+          </div>
         </div>
 
         <div className="max-w-4xl mx-auto px-4 flex gap-2 pb-3">
@@ -841,6 +1064,89 @@ export default function HomePage() {
             </button>
           </div>
         )}
+
+        <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-bold text-sm text-zinc-200">
+              Yaklaşan Prova Takvimi (1 Saat Kala Otomatik Bildirim)
+            </h2>
+          </div>
+
+          {isDirector && (
+            <form
+              onSubmit={handleCreateSchedule}
+              className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1"
+            >
+              <input
+                type="text"
+                placeholder="Prova adı (örn. Genel Akış)"
+                value={schedTitle}
+                onChange={(e) => setSchedTitle(e.target.value)}
+                required
+                className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-xs outline-none focus:border-red-500"
+              />
+              <input
+                type="text"
+                placeholder="Yer / Sahne (opsiyonel)"
+                value={schedLocation}
+                onChange={(e) => setSchedLocation(e.target.value)}
+                className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-xs outline-none focus:border-red-500"
+              />
+              <input
+                type="datetime-local"
+                value={schedStartsAt}
+                onChange={(e) => setSchedStartsAt(e.target.value)}
+                required
+                className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-xs outline-none focus:border-red-500"
+              />
+              <button
+                type="submit"
+                disabled={savingSchedule}
+                className="rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold px-4 py-2 text-xs transition"
+              >
+                {savingSchedule ? 'Ekleniyor...' : 'Takvime Ekle'}
+              </button>
+            </form>
+          )}
+
+          {schedules.length === 0 ? (
+            <p className="text-xs text-zinc-400">Planlanmış yaklaşan prova bulunmuyor.</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {schedules.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 rounded-xl bg-zinc-800/60 border border-zinc-800 px-3.5 py-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-zinc-100">{item.title}</span>
+                    {item.location && <span className="text-zinc-400">· {item.location}</span>}
+                    <span className="font-mono text-rose-300 bg-red-950/60 border border-red-800/60 px-2 py-0.5 rounded-md">
+                      {new Date(item.starts_at).toLocaleString('tr-TR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                    {item.reminder_sent && (
+                      <span className="text-emerald-400 text-[11px]">✓ Bildirim Gönderildi</span>
+                    )}
+                  </div>
+                  {isDirector && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSchedule(item.id)}
+                      className="text-rose-400 hover:text-rose-300 text-xs"
+                    >
+                      Sil
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
         {activeTab === 'attendance' && canSeeAttendanceTab && (
           <>
@@ -998,7 +1304,7 @@ export default function HomePage() {
                             type="text"
                             inputMode="numeric"
                             maxLength={9}
-                            placeholder="Öğrenci No (11 hane)"
+                            placeholder="Öğrenci No (9 hane)"
                             value={entryForm.studentNo}
                             onChange={(e) =>
                               updateEntryForm(s.id, {

@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/rehearsal-reminder",
+      "schedule": "*/10 * * * *"
+    }
+  ]
+}
