@@ -499,6 +499,8 @@ export default function HomePage() {
     if (error) {
       setFeedback({ type: 'error', text: 'Hatalı — Atama eklenemedi: ' + error.message });
       return;
+        }
+        }
     }
 
     if (data) {
