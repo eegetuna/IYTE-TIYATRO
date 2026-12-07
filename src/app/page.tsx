@@ -3,10 +3,12 @@
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 
+type RoleCode = 'director' | 'team_1' | 'team_2' | 'admin' | 'member';
+
 type Profile = {
   id: string;
   full_name: string;
-  role: 'admin' | 'member';
+  role: RoleCode;
 };
 
 type SessionRow = {
@@ -14,14 +16,19 @@ type SessionRow = {
   title: string;
   session_date: string;
   status: 'open' | 'closed';
+  join_code: string | number | null;
+  expires_at: string | null;
 };
 
 type AttendanceRow = {
   id: string;
   session_id: string;
   user_id: string;
-  status: 'present' | 'absent';
+  student_no: string | null;
+  full_name: string | null;
+  status: 'present' | 'absent' | 'invalid_code';
   excuse: string | null;
+  marked_at?: string;
 };
 
 type AssignmentRow = {
@@ -33,6 +40,61 @@ type AssignmentRow = {
   profiles?: { full_name: string } | null;
 };
 
+type EntryFormState = {
+  code: string;
+  studentNo: string;
+  fullName: string;
+  note: string;
+};
+
+type FeedbackState = {
+  type: 'success' | 'error';
+  text: string;
+} | null;
+
+function normalizeRole(role: string | null | undefined): 'director' | 'team_1' | 'team_2' {
+  if (role === 'director' || role === 'admin') return 'director';
+  if (role === 'team_2') return 'team_2';
+  return 'team_1';
+}
+
+function getRoleLabel(role: string | null | undefined): string {
+  const normalized = normalizeRole(role);
+  if (normalized === 'director') return 'Reji / Yönetmen';
+  if (normalized === 'team_2') return '2. Ekip';
+  return '1. Ekip';
+}
+
+function generateSixDigitCode(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function normalizeCode(val: string | number | null | undefined): string {
+  if (val === null || val === undefined) return '';
+  return String(val).replace(/\D/g, '').trim();
+}
+
+function normalizeStudentNo(val: string): string {
+  return val.replace(/\D/g, '').slice(0, 11);
+}
+
+function formatRemaining(expiresAt: string | null, nowMs: number): string | null {
+  if (!expiresAt) return null;
+  const diffSec = Math.max(0, Math.floor((new Date(expiresAt).getTime() - nowMs) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function escapeHtml(val: string | number | null | undefined): string {
+  const str = val === null || val === undefined ? '' : String(val);
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export default function HomePage() {
   const [userId, setUserId] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -41,6 +103,7 @@ export default function HomePage() {
   const [fullName, setFullName] = useState('');
   const [isRegister, setIsRegister] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'attendance' | 'roles'>('attendance');
   const [sessions, setSessions] = useState<SessionRow[]>([]);
@@ -49,12 +112,38 @@ export default function HomePage() {
   const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
 
   const [newTitle, setNewTitle] = useState('');
-  const [excuseMap, setExcuseMap] = useState<Record<string, string>>({});
+  const [durationMinutes, setDurationMinutes] = useState<number>(15);
+  const [creatingSession, setCreatingSession] = useState(false);
+  const [busySessionId, setBusySessionId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackState>(null);
+  const [nowMs, setNowMs] = useState<number>(0);
+
+  const [entryMap, setEntryMap] = useState<Record<string, EntryFormState>>({});
+  const [savingSessionId, setSavingSessionId] = useState<string | null>(null);
 
   const [prodName, setProdName] = useState('Genel');
   const [category, setCategory] = useState<'cast' | 'crew'>('cast');
   const [roleTitle, setRoleTitle] = useState('');
   const [selectedMemberId, setSelectedMemberId] = useState('');
+
+  const currentRole = normalizeRole(profile?.role);
+  const isDirector = currentRole === 'director';
+  const canTakeAttendance = currentRole === 'director' || currentRole === 'team_1';
+  const canSeeAttendanceTab = currentRole === 'director' || currentRole === 'team_1';
+
+  useEffect(() => {
+    if (!canSeeAttendanceTab && activeTab === 'attendance') {
+      setActiveTab('roles');
+    }
+  }, [canSeeAttendanceTab, activeTab]);
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const loadAppData = useCallback(async (uid: string) => {
     const { data: prof } = await supabase
@@ -73,7 +162,10 @@ export default function HomePage() {
       .order('created_at', { ascending: false });
     if (sess) setSessions(sess as SessionRow[]);
 
-    const { data: att } = await supabase.from('attendance_logs').select('*');
+    const { data: att } = await supabase
+      .from('attendance_logs')
+      .select('*')
+      .order('marked_at', { ascending: false });
     if (att) setLogs(att as AttendanceRow[]);
 
     const { data: assigns } = await supabase
@@ -94,7 +186,6 @@ export default function HomePage() {
 
   useEffect(() => {
     let active = true;
-
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
       const uid = data.session?.user?.id ?? null;
@@ -120,22 +211,30 @@ export default function HomePage() {
   }, [loadAppData]);
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || nowMs === 0) return;
 
     const channel = supabase
-      .channel('tiyatro-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'rehearsal_sessions' }, () => {
-        loadAppData(userId);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance_logs' }, () => {
-        loadAppData(userId);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'assignments' }, () => {
-        loadAppData(userId);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
-        loadAppData(userId);
-      })
+      .channel('tiyatro-realtime-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'rehearsal_sessions' },
+        () => loadAppData(userId)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'attendance_logs' },
+        () => loadAppData(userId)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'assignments' },
+        () => loadAppData(userId)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'profiles' },
+        () => loadAppData(userId)
+      )
       .subscribe();
 
     return () => {
@@ -143,82 +242,463 @@ export default function HomePage() {
     };
   }, [userId, loadAppData]);
 
+  useEffect(() => {
+    if (!userId || nowMs === 0) return;
+    const expiredOpenSessions = sessions.filter(
+      (s) => s.status === 'open' && s.expires_at && new Date(s.expires_at).getTime() <= nowMs
+    );
+    if (expiredOpenSessions.length === 0) return;
+
+    expiredOpenSessions.forEach(async (s) => {
+      setSessions((prev) =>
+        prev.map((item) => (item.id === s.id ? { ...item, status: 'closed' } : item))
+      );
+      await supabase
+        .from('rehearsal_sessions')
+        .update({ status: 'closed' })
+        .eq('id', s.id);
+    });
+  }, [sessions, nowMs, userId]);
+
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
     setAuthMessage('');
+    setSubmitting(true);
 
-    if (isRegister) {
-      const { error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: { data: { full_name: fullName } },
-      });
-      if (error) {
-        setAuthMessage(error.message);
+    try {
+      if (isRegister) {
+        const { error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: { data: { full_name: fullName.trim() } },
+        });
+        if (error) {
+          setAuthMessage(error.message);
+        } else {
+          setAuthMessage('Kayıt oluşturuldu! Giriş yapabilirsin.');
+          setIsRegister(false);
+        }
       } else {
-        setAuthMessage('Kayıt oluşturuldu! Giriş yapabilirsin.');
-        setIsRegister(false);
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (error) {
+          setAuthMessage(error.message);
+        } else if (data.user?.id) {
+          setUserId(data.user.id);
+          await loadAppData(data.user.id);
+        }
       }
-    } else {
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) setAuthMessage(error.message);
+    } catch (err) {
+      setAuthMessage(err instanceof Error ? err.message : 'Beklenmeyen bir hata oluştu.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleCreateSession(e: React.FormEvent) {
     e.preventDefault();
-    if (!newTitle.trim() || !userId) return;
-    await supabase.from('rehearsal_sessions').insert({
-      title: newTitle.trim(),
-      status: 'open',
-      created_by: userId,
-    });
+    if (!isDirector || !newTitle.trim() || !userId || creatingSession) return;
+
+    setCreatingSession(true);
+    setFeedback(null);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const joinCode = generateSixDigitCode();
+    const expiresAt =
+      durationMinutes > 0
+        ? new Date(Date.now() + durationMinutes * 60 * 1000).toISOString()
+        : null;
+
+    const { data, error } = await supabase
+      .from('rehearsal_sessions')
+      .insert({
+        title: newTitle.trim(),
+        session_date: today,
+        status: 'open',
+        created_by: userId,
+        join_code: joinCode,
+        expires_at: expiresAt,
+      })
+      .select('*')
+      .single();
+
+    setCreatingSession(false);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı İşlem — Yoklama açılamadı: ' + error.message });
+      return;
+    }
+
+    if (data) {
+      setSessions((prev) => [data as SessionRow, ...prev]);
+    }
     setNewTitle('');
+    setFeedback({
+      type: 'success',
+      text: `Başarılı — Yoklama açıldı. 6 Haneli Kod: ${joinCode}`,
+    });
+    await loadAppData(userId);
+  }
+
+  async function handleDeleteSession(sessionId: string) {
+    if (!isDirector || !userId || busySessionId) return;
+    setBusySessionId(sessionId);
+    setFeedback(null);
+
+    await supabase.from('attendance_logs').delete().eq('session_id', sessionId);
+    const { error } = await supabase.from('rehearsal_sessions').delete().eq('id', sessionId);
+
+    setBusySessionId(null);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı İşlem — Yoklama silinemedi: ' + error.message });
+      return;
+    }
+
+    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    setLogs((prev) => prev.filter((l) => l.session_id !== sessionId));
+    setFeedback({ type: 'success', text: 'Başarılı — Yoklama oturumu silindi.' });
+    await loadAppData(userId);
   }
 
   async function toggleSessionStatus(session: SessionRow) {
+    if (!isDirector || !userId || busySessionId) return;
+    setBusySessionId(session.id);
+    setFeedback(null);
+
     const nextStatus = session.status === 'open' ? 'closed' : 'open';
-    await supabase
+    const nextCode = normalizeCode(session.join_code) || generateSixDigitCode();
+    const patch: Partial<SessionRow> = {
+      status: nextStatus,
+      join_code: nextCode,
+    };
+
+    if (nextStatus === 'open' && durationMinutes > 0) {
+      patch.expires_at = new Date(Date.now() + durationMinutes * 60 * 1000).toISOString();
+    }
+
+    const { error } = await supabase
       .from('rehearsal_sessions')
-      .update({ status: nextStatus })
+      .update(patch)
       .eq('id', session.id);
+
+    setBusySessionId(null);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı İşlem — Durum güncellenemedi: ' + error.message });
+      return;
+    }
+
+    setSessions((prev) =>
+      prev.map((s) => (s.id === session.id ? { ...s, ...patch } : s))
+    );
+    setFeedback({
+      type: 'success',
+      text: `Başarılı — Yoklama ${nextStatus === 'open' ? 'açıldı' : 'kapatıldı'}.`,
+    });
+    await loadAppData(userId);
   }
 
-  async function handleMarkAttendance(sessionId: string, status: 'present' | 'absent') {
-    if (!userId) return;
-    const excuseText = status === 'absent' ? (excuseMap[sessionId] || '').trim() : null;
+  function handleExportToExcel(session: SessionRow, sessionLogs: AttendanceRow[]) {
+    if (!isDirector) return;
 
-    await supabase.from('attendance_logs').upsert(
-      {
-        session_id: sessionId,
-        user_id: userId,
-        status,
-        excuse: excuseText,
-        marked_at: new Date().toISOString(),
-      },
-      { onConflict: 'session_id,user_id' }
+    const validLogs = sessionLogs.filter((l) => l.status !== 'invalid_code');
+    if (validLogs.length === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — Dışa aktarılacak başarılı yoklama kaydı bulunmuyor.',
+      });
+      return;
+    }
+
+    const uniqueStudentCount = new Set(
+      validLogs.map((l) => (l.student_no ? l.student_no.trim() : l.id))
+    ).size;
+    const notedCount = validLogs.filter((l) => l.excuse && l.excuse.trim() !== '').length;
+
+    const rowsHtml = validLogs
+      .map((l) => {
+        const displayName =
+          l.full_name || allProfiles.find((p) => p.id === l.user_id)?.full_name || 'Üye';
+        const formattedTime = l.marked_at
+          ? new Date(l.marked_at).toLocaleString('tr-TR')
+          : '';
+
+        return `
+          <tr>
+            <td style="mso-number-format:'\\@';">${escapeHtml(l.student_no ?? '')}</td>
+            <td style="mso-number-format:'\\@';">${escapeHtml(displayName)}</td>
+            <td style="mso-number-format:'\\@';">${escapeHtml(l.excuse ?? '')}</td>
+            <td style="mso-number-format:'\\@';">${escapeHtml(formattedTime)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const summaryRowsHtml = `
+      <tr>
+        <td colspan="2" style="background:#f9fafb;font-weight:bold;">Toplam Başarılı Kayıt</td>
+        <td colspan="2" style="background:#f9fafb;font-weight:bold;">${validLogs.length} kişi (Benzersiz Kişi: ${uniqueStudentCount})</td>
+      </tr>
+      <tr>
+        <td colspan="2" style="background:#f9fafb;font-weight:bold;">Not / Mazeret Girilen</td>
+        <td colspan="2" style="background:#f9fafb;font-weight:bold;">${notedCount} kişi</td>
+      </tr>
+    `;
+
+    const htmlContent = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office"
+            xmlns:x="urn:schemas-microsoft-com:office:excel"
+            xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+          <meta http-equiv="content-type" content="application/vnd.ms-excel; charset=utf-8" />
+          <meta charset="utf-8" />
+        </head>
+        <body>
+          <table border="1">
+            <thead>
+              <tr>
+                <th style="background:#f3f4f6;font-weight:bold;">Öğrenci No</th>
+                <th style="background:#f3f4f6;font-weight:bold;">Adı Soyadı</th>
+                <th style="background:#f3f4f6;font-weight:bold;">Not / Mazeret</th>
+                <th style="background:#f3f4f6;font-weight:bold;">Kayıt Zamanı</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+            <tfoot>
+              ${summaryRowsHtml}
+            </tfoot>
+          </table>
+        </body>
+      </html>
+    `;
+
+    const blob = new Blob(['\uFEFF' + htmlContent], {
+      type: 'application/vnd.ms-excel;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+
+    const safeTitle =
+      session.title
+        .toLowerCase()
+        .replace(/[^a-z0-9ğüşıöç]+/gi, '_')
+        .replace(/^_+|_+$/g, '') || 'yoklama';
+    const fileName = `${safeTitle}_${session.session_date || 'liste'}.xls`;
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', fileName);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    setFeedback({
+      type: 'success',
+      text: `Başarılı — "${fileName}" Excel dosyası indirildi (${validLogs.length} kayıt).`,
+    });
+  }
+
+  function getEntryForm(sessionId: string): EntryFormState {
+    return (
+      entryMap[sessionId] ?? {
+        code: '',
+        studentNo: '',
+        fullName: '',
+        note: '',
+      }
     );
+  }
+
+  function updateEntryForm(sessionId: string, patch: Partial<EntryFormState>) {
+    setEntryMap((prev) => {
+      const current = prev[sessionId] ?? {
+        code: '',
+        studentNo: '',
+        fullName: '',
+        note: '',
+      };
+      return {
+        ...prev,
+        [sessionId]: { ...current, ...patch },
+      };
+    });
+  }
+
+  async function handleSaveStudentEntry(e: React.FormEvent, session: SessionRow) {
+    e.preventDefault();
+    if (!canTakeAttendance || !userId || savingSessionId) return;
+
+    const isExpired =
+      session.expires_at && new Date(session.expires_at).getTime() <= Date.now();
+    if (session.status !== 'open' || isExpired) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — Bu yoklamanın süresi dolmuş veya oturum kapatılmış.',
+      });
+      return;
+    }
+
+    const form = getEntryForm(session.id);
+    const cleanCode = normalizeCode(form.code);
+    const expectedCode = normalizeCode(session.join_code);
+    const cleanNo = normalizeStudentNo(form.studentNo);
+    const cleanName = form.fullName.trim();
+    const cleanNote = form.note.trim();
+
+    if (cleanNo.length !== 11) {
+      setFeedback({
+        type: 'error',
+        text: `Hatalı — Öğrenci numarası 11 haneli sayı olmalıdır (Girilen: ${cleanNo.length} hane).`,
+      });
+      return;
+    }
+
+    if (!cleanName) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — İsim soyisim zorunludur.',
+      });
+      return;
+    }
+
+    const isCodeValid = cleanCode.length === 6 && !!expectedCode && cleanCode === expectedCode;
+
+    setSavingSessionId(session.id);
+    setFeedback(null);
+
+    if (!isCodeValid) {
+      const { data: badRow } = await supabase
+        .from('attendance_logs')
+        .insert({
+          session_id: session.id,
+          user_id: userId,
+          student_no: cleanNo,
+          full_name: cleanName,
+          status: 'invalid_code',
+          excuse: cleanNote
+            ? `${cleanNote} (Hatalı Kod: ${cleanCode || '-'})`
+            : `Hatalı Kod: ${cleanCode || '-'}`,
+          marked_at: new Date().toISOString(),
+        })
+        .select('*')
+        .single();
+
+      setSavingSessionId(null);
+
+      if (badRow) {
+        setLogs((prev) => [badRow as AttendanceRow, ...prev]);
+      }
+
+      setFeedback({
+        type: 'error',
+        text: `Hatalı — Girilen 6 haneli kod (${cleanCode || '-'}) geçersiz. Kayıt başarısız sayıldı.`,
+      });
+      await loadAppData(userId);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('attendance_logs')
+      .insert({
+        session_id: session.id,
+        user_id: userId,
+        student_no: cleanNo,
+        full_name: cleanName,
+        status: 'present',
+        excuse: cleanNote || null,
+        marked_at: new Date().toISOString(),
+      })
+      .select('*')
+      .single();
+
+    setSavingSessionId(null);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Kayıt eklenemedi: ' + error.message });
+      return;
+    }
+
+    if (data) {
+      setLogs((prev) => [data as AttendanceRow, ...prev]);
+    }
+
+    setEntryMap((prev) => ({
+      ...prev,
+      [session.id]: {
+        code: '',
+        studentNo: '',
+        fullName: '',
+        note: '',
+      },
+    }));
+    setFeedback({
+      type: 'success',
+      text: `Başarılı — ${cleanNo} - ${cleanName} yoklamaya kaydedildi.`,
+    });
+    await loadAppData(userId);
+  }
+
+  async function handleDeleteLog(logId: string) {
+    if (!isDirector || !userId) return;
+    const { error } = await supabase.from('attendance_logs').delete().eq('id', logId);
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Kayıt silinemedi: ' + error.message });
+      return;
+    }
+    setLogs((prev) => prev.filter((l) => l.id !== logId));
+    await loadAppData(userId);
   }
 
   async function handleAddAssignment(e: React.FormEvent) {
     e.preventDefault();
-    if (!roleTitle.trim() || !selectedMemberId) return;
-    await supabase.from('assignments').insert({
-      production_name: prodName.trim() || 'Genel',
-      category,
-      title: roleTitle.trim(),
-      user_id: selectedMemberId,
-    });
+    if (!isDirector || !roleTitle.trim() || !selectedMemberId || !userId) return;
+
+    const { data, error } = await supabase
+      .from('assignments')
+      .insert({
+        production_name: prodName.trim() || 'Genel',
+        category,
+        title: roleTitle.trim(),
+        user_id: selectedMemberId,
+      })
+      .select('id, production_name, category, title, user_id, profiles(full_name)')
+      .single();
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Atama eklenemedi: ' + error.message });
+      return;
+    }
+
+    if (data) {
+      setAssignments((prev) => [data as unknown as AssignmentRow, ...prev]);
+    }
     setRoleTitle('');
+    await loadAppData(userId);
   }
 
   if (!userId) {
     return (
       <main className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5">
-          <div>
-            <p className="text-xs uppercase tracking-wider text-amber-400 font-semibold">Tiyatro Topluluğu</p>
-            <h1 className="text-2xl font-bold mt-1">{isRegister ? 'Üye Kaydı' : 'Giriş Yap'}</h1>
+        <div className="w-full max-w-md bg-zinc-900 border border-red-900/50 rounded-2xl p-6 space-y-5 shadow-xl shadow-red-950/20">
+          <div className="flex items-center gap-3.5">
+            <img
+              src="/logo.png"
+              alt="İYTE OYUNCULARI MOBİL Logo"
+              className="w-12 h-12 rounded-xl shrink-0"
+            />
+            <div>
+              <p className="text-xs uppercase tracking-wider text-rose-400 font-semibold">
+                İYTE OYUNCULARI MOBİL
+              </p>
+              <h1 className="text-xl font-bold mt-0.5">
+                {isRegister ? 'Üye Kaydı' : 'Giriş Yap'}
+              </h1>
+            </div>
           </div>
 
           <form onSubmit={handleAuth} className="space-y-3">
@@ -229,7 +709,7 @@ export default function HomePage() {
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 required
-                className="w-full rounded-xl bg-zinc-800 border border-zinc-700 px-4 py-2.5 text-sm outline-none focus:border-amber-400"
+                className="w-full rounded-xl bg-zinc-800 border border-zinc-700 px-4 py-2.5 text-sm outline-none focus:border-red-500"
               />
             )}
             <input
@@ -238,7 +718,7 @@ export default function HomePage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              className="w-full rounded-xl bg-zinc-800 border border-zinc-700 px-4 py-2.5 text-sm outline-none focus:border-amber-400"
+              className="w-full rounded-xl bg-zinc-800 border border-zinc-700 px-4 py-2.5 text-sm outline-none focus:border-red-500"
             />
             <input
               type="password"
@@ -246,17 +726,22 @@ export default function HomePage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
-              className="w-full rounded-xl bg-zinc-800 border border-zinc-700 px-4 py-2.5 text-sm outline-none focus:border-amber-400"
+              className="w-full rounded-xl bg-zinc-800 border border-zinc-700 px-4 py-2.5 text-sm outline-none focus:border-red-500"
             />
             <button
               type="submit"
-              className="w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2.5 text-sm transition"
+              disabled={submitting}
+              className="w-full rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold py-2.5 text-sm transition"
             >
-              {isRegister ? 'Kayıt Ol' : 'Giriş Yap'}
+              {submitting ? 'İşleniyor...' : isRegister ? 'Kayıt Ol' : 'Giriş Yap'}
             </button>
           </form>
 
-          {authMessage && <p className="text-xs text-amber-300 bg-amber-950/50 border border-amber-800/60 rounded-xl p-3">{authMessage}</p>}
+          {authMessage && (
+            <p className="text-xs text-rose-200 bg-red-950/60 border border-red-800/60 rounded-xl p-3">
+              {authMessage}
+            </p>
+          )}
 
           <button
             type="button"
@@ -273,20 +758,35 @@ export default function HomePage() {
     );
   }
 
-  const isAdmin = profile?.role === 'admin';
-
   return (
     <main className="min-h-screen bg-zinc-950 text-zinc-100 pb-12">
-      <header className="border-b border-zinc-800 bg-zinc-900/70 sticky top-0 z-10 backdrop-blur">
+      <header className="border-b border-red-950/70 bg-zinc-900/80 sticky top-0 z-10 backdrop-blur">
         <div className="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
-          <div>
-            <h1 className="font-bold text-lg">Tiyatro Prova & Ekip Paneli</h1>
-            <p className="text-xs text-zinc-400">
-              {profile?.full_name || 'Üye'} ·{' '}
-              <span className={isAdmin ? 'text-amber-400 font-medium' : 'text-zinc-300'}>
-                {isAdmin ? 'Yönetici' : 'Üye'}
-              </span>
-            </p>
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo.png"
+              alt="İYTE OYUNCULARI MOBİL Logo"
+              className="w-10 h-10 rounded-xl shrink-0"
+            />
+            <div>
+              <h1 className="font-bold text-base sm:text-lg leading-tight">
+                İYTE OYUNCULARI MOBİL
+              </h1>
+              <p className="text-xs text-zinc-400">
+                {profile?.full_name || 'Üye'} ·{' '}
+                <span
+                  className={
+                    isDirector
+                      ? 'text-rose-400 font-medium'
+                      : currentRole === 'team_1'
+                      ? 'text-emerald-400 font-medium'
+                      : 'text-zinc-300 font-medium'
+                  }
+                >
+                  {getRoleLabel(profile?.role)}
+                </span>
+              </p>
+            </div>
           </div>
           <button
             onClick={() => supabase.auth.signOut()}
@@ -297,21 +797,23 @@ export default function HomePage() {
         </div>
 
         <div className="max-w-4xl mx-auto px-4 flex gap-2 pb-3">
-          <button
-            onClick={() => setActiveTab('attendance')}
-            className={`px-4 py-2 rounded-xl text-sm font-medium transition ${
-              activeTab === 'attendance'
-                ? 'bg-amber-500 text-zinc-950'
-                : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800'
-            }`}
-          >
-            Yoklama
-          </button>
+          {canSeeAttendanceTab && (
+            <button
+              onClick={() => setActiveTab('attendance')}
+              className={`px-4 py-2 rounded-xl text-sm font-medium transition ${
+                activeTab === 'attendance'
+                  ? 'bg-red-600 text-white'
+                  : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              Yoklama
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('roles')}
             className={`px-4 py-2 rounded-xl text-sm font-medium transition ${
               activeTab === 'roles'
-                ? 'bg-amber-500 text-zinc-950'
+                ? 'bg-red-600 text-white'
                 : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800'
             }`}
           >
@@ -321,9 +823,28 @@ export default function HomePage() {
       </header>
 
       <div className="max-w-4xl mx-auto px-4 pt-6 space-y-6">
-        {activeTab === 'attendance' && (
+        {feedback && (
+          <div
+            className={`rounded-xl px-4 py-2.5 text-xs flex items-center justify-between border ${
+              feedback.type === 'success'
+                ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-300'
+                : 'bg-rose-950/60 border-rose-500/50 text-rose-300'
+            }`}
+          >
+            <span className="font-medium">{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-zinc-300 hover:text-white ml-3"
+            >
+              Kapat
+            </button>
+          </div>
+        )}
+
+        {activeTab === 'attendance' && canSeeAttendanceTab && (
           <>
-            {isAdmin && (
+            {isDirector && (
               <form
                 onSubmit={handleCreateSession}
                 className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row gap-3"
@@ -333,13 +854,25 @@ export default function HomePage() {
                   placeholder="Yeni yoklama başlığı (örn. 1. Perde Okuma Provası)"
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  className="flex-1 rounded-xl bg-zinc-800 border border-zinc-700 px-4 py-2.5 text-sm outline-none focus:border-amber-400"
+                  className="flex-1 rounded-xl bg-zinc-800 border border-zinc-700 px-4 py-2.5 text-sm outline-none focus:border-red-500"
                 />
+                <div className="flex items-center gap-2 bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs">
+                  <span className="text-zinc-400 whitespace-nowrap">Süre (dk):</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={durationMinutes}
+                    onChange={(e) => setDurationMinutes(Math.max(0, Number(e.target.value)))}
+                    className="w-14 bg-transparent text-zinc-100 font-semibold outline-none text-right"
+                  />
+                </div>
                 <button
                   type="submit"
-                  className="rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold px-5 py-2.5 text-sm whitespace-nowrap"
+                  disabled={creatingSession}
+                  className="rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold px-5 py-2.5 text-sm whitespace-nowrap"
                 >
-                  Yoklamayı Aç
+                  {creatingSession ? 'Açılıyor...' : 'Yoklamayı Aç'}
                 </button>
               </form>
             )}
@@ -352,126 +885,223 @@ export default function HomePage() {
               <div className="space-y-4">
                 {sessions.map((s) => {
                   const sessionLogs = logs.filter((l) => l.session_id === s.id);
-                  const presentCount = sessionLogs.filter((l) => l.status === 'present').length;
-                  const absentCount = sessionLogs.filter((l) => l.status === 'absent').length;
-                  const myLog = sessionLogs.find((l) => l.user_id === userId);
+                  const validSessionCount = sessionLogs.filter(
+                    (l) => l.status !== 'invalid_code'
+                  ).length;
                   const isOpen = s.status === 'open';
+                  const remaining = formatRemaining(s.expires_at, nowMs);
+                  const entryForm = getEntryForm(s.id);
+                  const isBusy = busySessionId === s.id;
+                  const sessionCodeDisplay = normalizeCode(s.join_code);
 
                   return (
                     <div
                       key={s.id}
                       className={`rounded-2xl border p-5 space-y-4 ${
                         isOpen
-                          ? 'bg-zinc-900 border-emerald-500/50'
+                          ? 'bg-zinc-900 border-red-500/50'
                           : 'bg-zinc-900/60 border-zinc-800'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${
                                 isOpen
-                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                  ? 'bg-red-600/20 text-rose-300 border border-red-500/40'
                                   : 'bg-zinc-800 text-zinc-400'
                               }`}
                             >
                               {isOpen ? 'Yoklama Açık' : 'Kapalı'}
                             </span>
                             <span className="text-xs text-zinc-400">{s.session_date}</span>
+                            {isOpen && remaining && (
+                              <span className="text-xs font-mono text-rose-300 bg-red-950/60 border border-red-800/60 px-2 py-0.5 rounded-md">
+                                Kalan Süre: {remaining}
+                              </span>
+                            )}
+                            {isDirector && (
+                              <span className="text-xs font-mono text-sky-300 bg-sky-500/10 border border-sky-500/30 px-2.5 py-0.5 rounded-md">
+                                Kod: {sessionCodeDisplay || 'Yok'}
+                              </span>
+                            )}
                           </div>
                           <h2 className="text-lg font-bold mt-1">{s.title}</h2>
                         </div>
 
-                        <div className="flex items-center gap-3">
-                          <div className="text-right text-xs">
-                            <p className="text-emerald-400 font-semibold">Geldi: {presentCount}</p>
-                            <p className="text-rose-400 font-semibold">Gelmedi: {absentCount}</p>
-                          </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isDirector && (
+                            <div className="text-right text-xs mr-1">
+                              <p className="text-emerald-400 font-semibold">
+                                Başarılı Kayıt: {validSessionCount}
+                              </p>
+                            </div>
+                          )}
 
-                          {isAdmin && (
-                            <button
-                              onClick={() => toggleSessionStatus(s)}
-                              className={`px-3.5 py-2 rounded-xl text-xs font-semibold ${
-                                isOpen
-                                  ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/40'
-                                  : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/40'
-                              }`}
-                            >
-                              {isOpen ? 'Yoklamayı Kapat' : 'Tekrar Aç'}
-                            </button>
+                          {isDirector && (
+                            <>
+                              {!isOpen && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleExportToExcel(s, sessionLogs)}
+                                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 border border-sky-500/40"
+                                >
+                                  Excel&apos;e Aktar
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => toggleSessionStatus(s)}
+                                className={`px-3 py-2 rounded-xl text-xs font-semibold ${
+                                  isOpen
+                                    ? 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700 border border-zinc-700'
+                                    : 'bg-red-600/20 text-rose-300 hover:bg-red-600/30 border border-red-500/40'
+                                }`}
+                              >
+                                {isOpen ? 'Kapat' : 'Tekrar Aç'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDeleteSession(s.id)}
+                                className="px-3 py-2 rounded-xl text-xs font-semibold bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/40"
+                              >
+                                Sil
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
 
-                      {isOpen && (
-                        <div className="pt-2 border-t border-zinc-800 space-y-3">
+                      {isOpen && canTakeAttendance && (
+                        <form
+                          onSubmit={(e) => handleSaveStudentEntry(e, s)}
+                          className="pt-3 border-t border-zinc-800 grid grid-cols-1 sm:grid-cols-5 gap-2.5"
+                        >
                           <input
                             type="text"
-                            placeholder="Gelemiyorsan kısa mazeret yazabilirsin (isteğe bağlı)"
-                            value={excuseMap[s.id] ?? myLog?.excuse ?? ''}
+                            inputMode="numeric"
+                            maxLength={6}
+                            placeholder="6 Haneli Kod"
+                            value={entryForm.code}
                             onChange={(e) =>
-                              setExcuseMap((prev) => ({ ...prev, [s.id]: e.target.value }))
+                              updateEntryForm(s.id, {
+                                code: normalizeCode(e.target.value).slice(0, 6),
+                              })
                             }
-                            className="w-full rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-xs outline-none focus:border-amber-400"
+                            required
+                            className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm font-mono tracking-widest outline-none focus:border-red-500"
                           />
-                          <div className="grid grid-cols-2 gap-3">
-                            <button
-                              onClick={() => handleMarkAttendance(s.id, 'present')}
-                              className={`py-2.5 rounded-xl text-sm font-semibold transition ${
-                                myLog?.status === 'present'
-                                  ? 'bg-emerald-500 text-zinc-950'
-                                  : 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30'
-                              }`}
-                            >
-                              Geldim
-                            </button>
-                            <button
-                              onClick={() => handleMarkAttendance(s.id, 'absent')}
-                              className={`py-2.5 rounded-xl text-sm font-semibold transition ${
-                                myLog?.status === 'absent'
-                                  ? 'bg-rose-500 text-white'
-                                  : 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 border border-rose-500/30'
-                              }`}
-                            >
-                              Gelmedim
-                            </button>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={11}
+                            placeholder="Öğrenci No (11 hane)"
+                            value={entryForm.studentNo}
+                            onChange={(e) =>
+                              updateEntryForm(s.id, {
+                                studentNo: normalizeStudentNo(e.target.value),
+                              })
+                            }
+                            required
+                            className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm font-mono outline-none focus:border-red-500"
+                          />
+                          <input
+                            type="text"
+                            placeholder="İsim Soyisim"
+                            value={entryForm.fullName}
+                            onChange={(e) =>
+                              updateEntryForm(s.id, { fullName: e.target.value })
+                            }
+                            required
+                            className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm outline-none focus:border-red-500"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Not / Mazeret (opsiyonel)"
+                            value={entryForm.note}
+                            onChange={(e) =>
+                              updateEntryForm(s.id, { note: e.target.value })
+                            }
+                            className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm outline-none focus:border-red-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={savingSessionId === s.id}
+                            className="rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold px-4 py-2 text-sm transition"
+                          >
+                            {savingSessionId === s.id ? 'Kaydediliyor...' : 'Kaydet'}
+                          </button>
+                        </form>
+                      )}
+
+                      {isDirector && sessionLogs.length > 0 && (
+                        <div className="pt-3 border-t border-zinc-800/80 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <p className="text-xs font-medium text-zinc-400">
+                              Yoklama Kayıtları ({sessionLogs.length}):
+                            </p>
+                            {isOpen && validSessionCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleExportToExcel(s, sessionLogs)}
+                                className="text-xs text-sky-400 hover:text-sky-300 underline"
+                              >
+                                Şimdi Excel&apos;e Aktar
+                              </button>
+                            )}
                           </div>
-                        </div>
-                      )}
-
-                      {myLog && (
-                        <p className="text-xs text-zinc-300">
-                          Senin durumun:{' '}
-                          <span className={myLog.status === 'present' ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
-                            {myLog.status === 'present' ? 'Geldim' : 'Gelmedim'}
-                          </span>
-                          {myLog.excuse ? ` · Mazeret: "${myLog.excuse}"` : ''}
-                        </p>
-                      )}
-
-                      {isAdmin && sessionLogs.length > 0 && (
-                        <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
-                          <p className="text-xs font-medium text-zinc-400">İşaretleme Detayları:</p>
-                          <div className="flex flex-wrap gap-2">
+                          <ul className="space-y-1.5">
                             {sessionLogs.map((l) => {
-                              const memberName =
-                                allProfiles.find((p) => p.id === l.user_id)?.full_name || 'Üye';
+                              const displayName =
+                                l.full_name ||
+                                allProfiles.find((p) => p.id === l.user_id)?.full_name ||
+                                'Üye';
+                              const isInvalidCode = l.status === 'invalid_code';
+
                               return (
-                                <span
+                                <li
                                   key={l.id}
-                                  className={`text-xs px-2.5 py-1 rounded-lg border ${
-                                    l.status === 'present'
-                                      ? 'bg-emerald-950/50 border-emerald-800/60 text-emerald-300'
-                                      : 'bg-rose-950/50 border-rose-800/60 text-rose-300'
+                                  className={`flex items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-xs border ${
+                                    isInvalidCode
+                                      ? 'bg-rose-950/30 border-rose-500/40'
+                                      : 'bg-zinc-800/70 border-zinc-800'
                                   }`}
                                 >
-                                  {memberName}: {l.status === 'present' ? 'Geldi' : 'Gelmedi'}
-                                  {l.excuse ? ` (${l.excuse})` : ''}
-                                </span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md font-semibold ${
+                                        isInvalidCode
+                                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                      }`}
+                                    >
+                                      {isInvalidCode ? 'Hatalı' : 'Başarılı'}
+                                    </span>
+                                    <span className="font-mono text-rose-300 bg-red-950/60 border border-red-800/60 px-2 py-0.5 rounded-md">
+                                      {l.student_no || 'No Yok'}
+                                    </span>
+                                    <span className="font-semibold text-zinc-100">
+                                      {displayName}
+                                    </span>
+                                    {l.excuse && (
+                                      <span className="text-zinc-400">· {l.excuse}</span>
+                                    )}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteLog(l.id)}
+                                    className="text-rose-400 hover:text-rose-300 text-xs px-2 py-0.5"
+                                  >
+                                    Sil
+                                  </button>
+                                </li>
                               );
                             })}
-                          </div>
+                          </ul>
                         </div>
                       )}
                     </div>
@@ -484,7 +1114,7 @@ export default function HomePage() {
 
         {activeTab === 'roles' && (
           <div className="space-y-5">
-            {isAdmin && (
+            {isDirector && (
               <form
                 onSubmit={handleAddAssignment}
                 className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3"
@@ -494,12 +1124,12 @@ export default function HomePage() {
                   placeholder="Oyun / Proje (örn. Hamlet)"
                   value={prodName}
                   onChange={(e) => setProdName(e.target.value)}
-                  className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm outline-none focus:border-amber-400"
+                  className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm outline-none focus:border-red-500"
                 />
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value as 'cast' | 'crew')}
-                  className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm outline-none focus:border-amber-400"
+                  className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm outline-none focus:border-red-500"
                 >
                   <option value="cast">Oyuncu / Rol</option>
                   <option value="crew">Teknik / Ekip</option>
@@ -510,23 +1140,23 @@ export default function HomePage() {
                   value={roleTitle}
                   onChange={(e) => setRoleTitle(e.target.value)}
                   required
-                  className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm outline-none focus:border-amber-400"
+                  className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm outline-none focus:border-red-500"
                 />
                 <div className="flex gap-2">
                   <select
                     value={selectedMemberId}
                     onChange={(e) => setSelectedMemberId(e.target.value)}
-                    className="flex-1 rounded-xl bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm outline-none focus:border-amber-400"
+                    className="flex-1 rounded-xl bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm outline-none focus:border-red-500"
                   >
                     {allProfiles.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.full_name}
+                        {p.full_name} ({getRoleLabel(p.role)})
                       </option>
                     ))}
                   </select>
                   <button
                     type="submit"
-                    className="rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 text-sm"
+                    className="rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold px-4 py-2 text-sm"
                   >
                     Ekle
                   </button>
@@ -556,7 +1186,7 @@ export default function HomePage() {
                               key={item.id}
                               className={`flex items-center justify-between rounded-xl px-3.5 py-2.5 border text-sm ${
                                 isMine
-                                  ? 'bg-amber-500/10 border-amber-500/40'
+                                  ? 'bg-red-600/10 border-red-500/40'
                                   : 'bg-zinc-800/60 border-zinc-800'
                               }`}
                             >
