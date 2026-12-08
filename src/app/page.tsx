@@ -176,6 +176,33 @@ export default function HomePage() {
 
   const currentRole = normalizeRole(profile?.role);
   const isDirector = currentRole === 'director';
+
+  function getTeamBucket(value?: string | null): '1' | '2' | null {
+    if (!value) return null;
+    const v = value.toLowerCase();
+    if (v.includes('1. ekip') || v.includes('1.ekip') || v.includes('ekip 1') || v.includes('team 1')) return '1';
+    if (v.includes('2. ekip') || v.includes('2.ekip') || v.includes('ekip 2') || v.includes('team 2')) return '2';
+    return null;
+  }
+  const [noteImageFile, setNoteImageFile] = useState<File | null>(null);
+  const [noteImagePreview, setNoteImagePreview] = useState<string | null>(null);
+  function getNoteTeamBucket(n: any): '1' | '2' | null {
+    const direct = getTeamBucket(n?.team);
+    if (direct) return direct;
+    const authorProf = allProfiles.find((pr) => pr.id === n?.user_id);
+    const fromProf = getTeamBucket(authorProf?.role);
+    if (fromProf) return fromProf;
+    const sess = sessions.find((s) => s.id === n?.session_id);
+    return getTeamBucket(sess?.title);
+  }
+  const myTeamBucket =
+    getTeamBucket(profile?.role) ||
+    assignments
+      .filter((a) => a.user_id === userId)
+      .map((a) => getTeamBucket(a.title) || getTeamBucket(a.production_name))
+      .find(Boolean) ||
+    null;
+
   const canTakeAttendance = currentRole === 'director' || currentRole === 'team_1';
   const canSeeAttendanceTab = currentRole === 'director' || currentRole === 'team_1';
 
@@ -241,7 +268,7 @@ export default function HomePage() {
 
       const { data: noteRows } = await supabase
         .from('rehearsal_notes')
-        .select('id, session_id, user_id, author_name, scene_ref, note_text, created_at')
+        .select('*')
         .order('created_at', { ascending: false })
         .limit(250);
       if (noteRows) setNotes(noteRows as NoteRow[]);
@@ -338,9 +365,25 @@ export default function HomePage() {
       profile?.full_name?.trim() ||
       allProfiles.find((p) => p.id === userId)?.full_name?.trim() ||
       'Üye';
+    let uploadedImageUrl: string | null = null;
+    if (noteImageFile) {
+      const ext = noteImageFile.name.split('.').pop() || 'jpg';
+      const filePath = `${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const { error: uploadErr } = await supabase.storage
+        .from('note-images')
+        .upload(filePath, noteImageFile, { upsert: false });
+      if (!uploadErr) {
+        const { data: pub } = supabase.storage.from('note-images').getPublicUrl(filePath);
+        uploadedImageUrl = pub?.publicUrl || null;
+      }
+    }
+    const assignedTeamLabel =
+      myTeamBucket === '1' ? '1. Ekip' : myTeamBucket === '2' ? '2. Ekip' : (profile?.role || null);
     const { data, error } = await supabase
       .from('rehearsal_notes')
       .insert({
+        ...(assignedTeamLabel ? { team: assignedTeamLabel } : {}),
+        ...(uploadedImageUrl ? { image_url: uploadedImageUrl } : {}),
         session_id: targetSessionId,
         user_id: userId,
         author_name: authorDisplay,
@@ -358,6 +401,8 @@ export default function HomePage() {
       setNotes((prev) => [data as NoteRow, ...prev]);
     }
     setNoteText('');
+      setNoteImageFile(null);
+      setNoteImagePreview(null);
     setNoteSceneRef('');
     setFeedback({ type: 'success', text: 'Başarılı – Prova notu kaydedildi.' });
   }
@@ -1613,9 +1658,46 @@ export default function HomePage() {
               </form>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {(['cast', 'crew'] as const).map((cat) => {
-                const items = assignments.filter((a) => a.category === cat);
+            {(() => {
+              const visibleAssignments = assignments.filter((a) => {
+                if (isDirector || !myTeamBucket) return true;
+                const itemTeam =
+                  getTeamBucket(a.title) ||
+                  getTeamBucket(a.production_name) ||
+                  getTeamBucket(allProfiles.find((pr) => pr.id === a.user_id)?.role);
+                return !itemTeam || itemTeam === myTeamBucket;
+              });
+              const productions = Array.from(
+                new Set(visibleAssignments.map((a) => a.production_name?.trim() || 'Genel Oyun'))
+              );
+              if (productions.length === 0) {
+                return (
+                  <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
+                    <p className="text-xs text-zinc-400">
+                      {myTeamBucket ? `${myTeamBucket}. Ekip için henüz oyun ataması yapılmamış.` : 'Henüz atama yapılmamış.'}
+                    </p>
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-5">
+                  {productions.map((prod) => {
+                    const prodItems = visibleAssignments.filter(
+                      (a) => (a.production_name?.trim() || 'Genel Oyun') === prod
+                    );
+                    return (
+                      <div key={prod} className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+                          <h2 className="font-bold text-base text-zinc-100">{prod}</h2>
+                          {!isDirector && myTeamBucket && (
+                            <span className="text-xs px-2.5 py-1 rounded-full bg-red-600/15 text-red-300 border border-red-500/30">
+                              {myTeamBucket}. Ekip Kadrosu
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {(['cast', 'crew'] as const).map((cat) => {
+                            const items = prodItems.filter((a) => a.category === cat);
                 return (
                   <div
                     key={cat}
@@ -1655,7 +1737,13 @@ export default function HomePage() {
                   </div>
                 );
               })}
-            </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -1665,7 +1753,14 @@ export default function HomePage() {
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-bold text-base text-zinc-100">Prova Sonrası Tüm Notlar</h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-bold text-base text-zinc-100">Prova Sonrası Tüm Notlar</h3>
+                    {!isDirector && myTeamBucket && (
+                      <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        Sadece {myTeamBucket}. Ekip Notları
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs sm:text-sm text-zinc-400">Oturum, kişi veya anahtar kelimeyle süzerek tüm ekip notlarını okuyabilirsin.</p>
                 </div>
               </div>
@@ -1689,7 +1784,7 @@ export default function HomePage() {
                   className="rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2 text-sm text-zinc-200"
                 >
                   <option value="all">Tüm Kişiler</option>
-                  {Array.from(new Set(notes.map((n) => n.author_name))).map((author) => (
+                  {Array.from(new Set(notes.filter((n) => isDirector || !myTeamBucket || !getNoteTeamBucket(n) || getNoteTeamBucket(n) === myTeamBucket).map((n) => n.author_name))).map((author) => (
                     <option key={author} value={author}>
                       {author}
                     </option>
@@ -1706,6 +1801,10 @@ export default function HomePage() {
 
               {(() => {
                 const filteredNotes = notes.filter((n) => {
+                  if (!isDirector && myTeamBucket) {
+                    const noteTeam = getNoteTeamBucket(n);
+                    if (noteTeam && noteTeam !== myTeamBucket) return false;
+                  }
                   if (noteFilterSessionId !== 'all' && n.session_id !== noteFilterSessionId) return false;
                   if (noteFilterAuthor !== 'all' && n.author_name !== noteFilterAuthor) return false;
                   if (noteSearch.trim()) {
