@@ -1920,51 +1920,59 @@ export default function HomePage() {
                   return <p className="text-sm text-zinc-400">Bu filtreye uygun prova notu bulunmuyor.</p>;
                 }
                 return (
-                  <ul className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {filteredNotes.map((n) => {
                       const sessTitle = sessions.find((s) => s.id === n.session_id)?.title || 'Genel';
                       return (
-                        <li
+                        <article
                           key={n.id}
-                          className="rounded-2xl bg-zinc-950/75 border border-zinc-800 p-4 space-y-2.5"
+                          className="rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 transition"
                         >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-sm sm:text-base text-zinc-100">{n.author_name}</span>
-                              <span className="text-xs px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-200">
-                                {sessTitle}
-                              </span>
-                              {n.scene_ref && (
-                                <span className="text-xs font-mono px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300">
-                                  {n.scene_ref}
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
+                              <div className="space-y-1">
+                                <div className="font-bold text-sm sm:text-base text-zinc-100">
+                                  {n.author_name}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[11px] px-2 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 text-zinc-200">
+                                    {sessTitle}
+                                  </span>
+                                  {n.scene_ref && (
+                                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                                      {n.scene_ref}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-[11px] text-zinc-400">
+                                  {new Date(n.created_at).toLocaleString('tr-TR', {
+                                    day: '2-digit',
+                                    month: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
                                 </span>
-                              )}
-                              <span className="text-xs text-zinc-400">
-                                {new Date(n.created_at).toLocaleString('tr-TR', {
-                                  day: '2-digit',
-                                  month: '2-digit',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </span>
+                                {(n.user_id === userId || isDirector) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteNote(n.id)}
+                                    className="text-rose-400 hover:text-rose-300 text-xs font-semibold"
+                                  >
+                                    Sil
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            {(n.user_id === userId || isDirector) && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteNote(n.id)}
-                                className="text-rose-400 hover:text-rose-300 text-xs sm:text-sm font-medium shrink-0"
-                              >
-                                Sil
-                              </button>
-                            )}
+                            <p className="text-sm sm:text-base leading-relaxed text-zinc-100 whitespace-pre-wrap">
+                              {n.note_text}
+                            </p>
                           </div>
-                          <p className="text-sm sm:text-base leading-relaxed text-zinc-100 whitespace-pre-wrap">
-                            {n.note_text}
-                          </p>
-                        </li>
+                        </article>
                       );
                     })}
-                  </ul>
+                  </div>
                 );
               })()}
             </div>
