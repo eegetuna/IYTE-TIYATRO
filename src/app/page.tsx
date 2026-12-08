@@ -256,43 +256,447 @@ export default function HomePage() {
     };
   }, [loadAppData]);
 
+  async function handleCreateSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isDirector || !schedTitle.trim() || !schedStartsAt || !userId || savingSchedule) return;
+
+    setSavingSchedule(true);
+    setFeedback(null);
+
+    const isoStart = new Date(schedStartsAt).toISOString();
+    const { data, error } = await supabase
+      .from('rehearsal_schedules')
+      .insert({
+        title: schedTitle.trim(),
+        location: schedLocation.trim() || null,
+        starts_at: isoStart,
+        reminder_sent: false,
+        created_by: userId,
+      })
+      .select('*')
+      .single();
+
+    setSavingSchedule(false);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Prova takvime eklenemedi: ' + error.message });
+      return;
+    }
+
+    if (data) {
+      setSchedules((prev) => [...prev, data as ScheduleRow]);
+    }
+    setSchedTitle('');
+    setSchedLocation('');
+    setSchedStartsAt('');
+    setFeedback({
+      type: 'success',
+      text: 'Başarılı — Prova takvime eklendi. Saatine 1 saat kala otomatik bildirim gidecek.',
+    });
+    await loadAppData(userId);
+  }
+
+  async function handleDeleteSchedule(id: string) {
+    if (!isDirector || !userId) return;
+    await supabase.from('rehearsal_schedules').delete().eq('id', id);
+    setSchedules((prev) => prev.filter((item) => item.id !== id));
+  }
+
+  async function handleCreateSession(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isDirector || !newTitle.trim() || !userId || creatingSession) return;
+
+    setCreatingSession(true);
+    setFeedback(null);
+
+    const sessionTitle = newTitle.trim();
+    const today = new Date().toISOString().slice(0, 10);
+    const joinCode = generateSixDigitCode();
+    const expiresAt =
+      durationMinutes > 0
+        ? new Date(Date.now() + durationMinutes * 60 * 1000).toISOString()
+        : null;
+
+    const { data, error } = await supabase
+      .from('rehearsal_sessions')
+      .insert({
+        title: sessionTitle,
+        session_date: today,
+        status: 'open',
+        created_by: userId,
+        join_code: joinCode,
+        expires_at: expiresAt,
+      })
+      .select('*')
+      .single();
+
+    setCreatingSession(false);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı İşlem — Yoklama açılamadı: ' + error.message });
+      return;
+    }
+
+    if (data) {
+      setSessions((prev) => [data as SessionRow, ...prev]);
+    }
+    setNewTitle('');
+
+    await triggerInstantPush(
+      'Yeni Prova Yoklaması Açıldı!',
+      `${sessionTitle} yoklaması başladı. Uygulamaya girip yoklamanı verebilirsin.`
+    );
+
+    setFeedback({
+      type: 'success',
+      text: `Başarılı — Yoklama açıldı ve üyelere bildirim gönderildi. 6 Haneli Kod: ${joinCode}`,
+    });
+    await loadAppData(userId);
+  }
+
+  function getEntryForm(sessionId: string): EntryFormState {
+    return (
+      entryMap[sessionId] ?? {
+        code: '',
+        studentNo: '',
+        fullName: '',
+        note: '',
+      }
+    );
+  }
+
+  function updateEntryForm(sessionId: string, patch: Partial<EntryFormState>) {
+    setEntryMap((prev) => {
+      const current = prev[sessionId] ?? {
+        code: '',
+        studentNo: '',
+        fullName: '',
+        note: '',
+      };
+      return {
+        ...prev,
+        [sessionId]: { ...current, ...patch },
+      };
+    });
+  }
+
+  async function handleSaveStudentEntry(e: React.FormEvent, session: SessionRow) {
+    e.preventDefault();
+    if (!canTakeAttendance || !userId || savingSessionId) return;
+
+    const isExpired =
+      session.expires_at && new Date(session.expires_at).getTime() <= Date.now();
+    if (session.status !== 'open' || isExpired) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — Bu yoklamanın süresi dolmuş veya oturum kapatılmış.',
+      });
+      return;
+    }
+
+    const form = getEntryForm(session.id);
+    const cleanCode = normalizeCode(form.code);
+    const expectedCode = normalizeCode(session.join_code);
+    const cleanNo = normalizeStudentNo(form.studentNo);
+    const cleanName = form.fullName.trim();
+    const cleanNote = form.note.trim();
+
+    if (cleanNo.length !== 9) {
+      setFeedback({
+        type: 'error',
+        text: `Hatalı — Öğrenci numarası 9 haneli sayı olmalıdır (Girilen: ${cleanNo.length} hane).`,
+      });
+      return;
+    }
+
+    if (!cleanName) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — İsim soyisim zorunludur.',
+      });
+      return;
+    }
+
+    const isCodeValid = cleanCode.length === 6 && !!expectedCode && cleanCode === expectedCode;
+
+    setSavingSessionId(session.id);
+    setFeedback(null);
+
+    if (!isCodeValid) {
+      const { data: badRow } = await supabase
+        .from('attendance_logs')
+        .insert({
+          session_id: session.id,
+          user_id: userId,
+          student_no: cleanNo,
+          full_name: cleanName,
+          status: 'invalid_code',
+          excuse: cleanNote
+            ? `${cleanNote} (Hatalı Kod: ${cleanCode || '-'})`
+            : `Hatalı Kod: ${cleanCode || '-'}`,
+          marked_at: new Date().toISOString(),
+        })
+        .select('*')
+        .single();
+
+      setSavingSessionId(null);
+
+      if (badRow) {
+        setLogs((prev) => [badRow as AttendanceRow, ...prev]);
+      }
+
+      setFeedback({
+        type: 'error',
+        text: `Hatalı — Girilen 6 haneli kod (${cleanCode || '-'}) geçersiz. Kayıt başarısız sayıldı.`,
+      });
+      await loadAppData(userId);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('attendance_logs')
+      .insert({
+        session_id: session.id,
+        user_id: userId,
+        student_no: cleanNo,
+        full_name: cleanName,
+        status: 'present',
+        excuse: cleanNote || null,
+        marked_at: new Date().toISOString(),
+      })
+      .select('*')
+      .single();
+
+    setSavingSessionId(null);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Kayıt eklenemedi: ' + error.message });
+      return;
+    }
+
+    if (data) {
+      setLogs((prev) => [data as AttendanceRow, ...prev]);
+    }
+
+    setEntryMap((prev) => ({
+      ...prev,
+      [session.id]: {
+        code: '',
+        studentNo: '',
+        fullName: '',
+        note: '',
+      },
+    }));
+    setFeedback({
+      type: 'success',
+      text: `Başarılı — ${cleanNo} - ${cleanName} yoklamaya kaydedildi.`,
+    });
+    await loadAppData(userId);
+  }
+
+  async function toggleSessionStatus(session: SessionRow) {
+    if (!isDirector || !userId || busySessionId) return;
+    setBusySessionId(session.id);
+    setFeedback(null);
+
+    const nextStatus = session.status === 'open' ? 'closed' : 'open';
+    const nextCode = normalizeCode(session.join_code) || generateSixDigitCode();
+    const patch: Partial<SessionRow> = {
+      status: nextStatus,
+      join_code: nextCode,
+    };
+
+    if (nextStatus === 'open' && durationMinutes > 0) {
+      patch.expires_at = new Date(Date.now() + durationMinutes * 60 * 1000).toISOString();
+    }
+
+    const { error } = await supabase
+      .from('rehearsal_sessions')
+      .update(patch)
+      .eq('id', session.id);
+
+    setBusySessionId(null);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı İşlem — Durum güncellenemedi: ' + error.message });
+      return;
+    }
+
+    if (nextStatus === 'open') {
+      await triggerInstantPush(
+        'Prova Yoklaması Tekrar Açıldı!',
+        `${session.title} yoklaması tekrar aktif.`
+      );
+    }
+
+    setSessions((prev) =>
+      prev.map((s) => (s.id === session.id ? { ...s, ...patch } : s))
+    );
+    setFeedback({
+      type: 'success',
+      text: `Başarılı — Yoklama ${nextStatus === 'open' ? 'açıldı' : 'kapatıldı'}.`,
+    });
+    await loadAppData(userId);
+  }
+
+  async function handleDeleteSession(sessionId: string) {
+    if (!isDirector || !userId || busySessionId) return;
+    setBusySessionId(sessionId);
+    setFeedback(null);
+
+    await supabase.from('attendance_logs').delete().eq('session_id', sessionId);
+    const { error } = await supabase.from('rehearsal_sessions').delete().eq('id', sessionId);
+
+    setBusySessionId(null);
+
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı İşlem — Yoklama silinemedi: ' + error.message });
+      return;
+    }
+
+    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    setLogs((prev) => prev.filter((l) => l.session_id !== sessionId));
+    setFeedback({ type: 'success', text: 'Başarılı — Yoklama oturumu silindi.' });
+    await loadAppData(userId);
+  }
+
+  function handleExportToExcel(session: SessionRow, sessionLogs: AttendanceRow[]) {
+    if (!isDirector) return;
+
+    const validLogs = sessionLogs.filter((l) => l.status !== 'invalid_code');
+    if (validLogs.length === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — Dışa aktarılacak başarılı yoklama kaydı bulunmuyor.',
+      });
+      return;
+    }
+
+    const uniqueStudentCount = new Set(
+      validLogs.map((l) => (l.student_no ? l.student_no.trim() : l.id))
+    ).size;
+    const notedCount = validLogs.filter((l) => l.excuse && l.excuse.trim() !== '').length;
+
+    const rowsHtml = validLogs
+      .map((l) => {
+        const displayName =
+          l.full_name || allProfiles.find((p) => p.id === l.user_id)?.full_name || 'Üye';
+        const formattedTime = l.marked_at
+          ? new Date(l.marked_at).toLocaleString('tr-TR')
+          : '';
+
+        return `
+          <tr>
+            <td style="mso-number-format:'\\@';">${escapeHtml(l.student_no ?? '')}</td>
+            <td style="mso-number-format:'\\@';">${escapeHtml(displayName)}</td>
+            <td style="mso-number-format:'\\@';">${escapeHtml(l.excuse ?? '')}</td>
+            <td style="mso-number-format:'\\@';">${escapeHtml(formattedTime)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const summaryRowsHtml = `
+      <tr>
+        <td colspan="2" style="background:#f9fafb;font-weight:bold;">Toplam Başarılı Kayıt</td>
+        <td colspan="2" style="background:#f9fafb;font-weight:bold;">${validLogs.length} kişi (Benzersiz Kişi: ${uniqueStudentCount})</td>
+      </tr>
+      <tr>
+        <td colspan="2" style="background:#f9fafb;font-weight:bold;">Not / Mazeret Girilen</td>
+        <td colspan="2" style="background:#f9fafb;font-weight:bold;">${notedCount} kişi</td>
+      </tr>
+    `;
+
+    const htmlContent = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office"
+            xmlns:x="urn:schemas-microsoft-com:office:excel"
+            xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+          <meta http-equiv="content-type" content="application/vnd.ms-excel; charset=utf-8" />
+          <meta charset="utf-8" />
+        </head>
+        <body>
+          <table border="1">
+            <thead>
+              <tr>
+                <th style="background:#f3f4f6;font-weight:bold;">Öğrenci No</th>
+                <th style="background:#f3f4f6;font-weight:bold;">Adı Soyadı</th>
+                <th style="background:#f3f4f6;font-weight:bold;">Not / Mazeret</th>
+                <th style="background:#f3f4f6;font-weight:bold;">Kayıt Zamanı</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+            <tfoot>
+              ${summaryRowsHtml}
+            </tfoot>
+          </table>
+        </body>
+      </html>
+    `;
+
+    const blob = new Blob(['\uFEFF' + htmlContent], {
+      type: 'application/vnd.ms-excel;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+
+    const safeTitle =
+      session.title
+        .toLowerCase()
+        .replace(/[^a-z0-9ğüşıöç]+/gi, '_')
+        .replace(/^_+|_+$/g, '') || 'yoklama';
+    const fileName = `${safeTitle}_${session.session_date || 'liste'}.xls`;
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', fileName);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    setFeedback({
+      type: 'success',
+      text: `Başarılı — "${fileName}" Excel dosyası indirildi (${validLogs.length} kayıt).`,
+    });
+  }
+
   useEffect(() => {
-    if (!userId) return;
-
-    const channel = supabase
-      .channel('tiyatro-realtime-sync')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'rehearsal_sessions' },
-        () => loadAppData(userId)
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'attendance_logs' },
-        () => loadAppData(userId)
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'assignments' },
-        () => loadAppData(userId)
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'rehearsal_schedules' },
-        () => loadAppData(userId)
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles' },
-        () => loadAppData(userId)
-      )
-      .subscribe();
-
+      if (!userId) return;
+  
+      const channel = supabase
+        .channel('tiyatro-realtime-sync')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'rehearsal_sessions' },
+          () => loadAppData(userId)
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'attendance_logs' },
+          () => loadAppData(userId)
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'assignments' },
+          () => loadAppData(userId)
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'rehearsal_schedules' },
+          () => loadAppData(userId)
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'profiles' },
+          () => loadAppData(userId)
+        )
+        .subscribe();
     return () => {
       supabase.removeChannel(channel);
     };
   }, [userId, loadAppData]);
-
   useEffect(() => {
     if (!userId || nowMs === 0) return;
     const expiredOpenSessions = sessions.filter(
@@ -424,52 +828,21 @@ export default function HomePage() {
           setIsRegister(false);
         }
       } else {
-        const res = await fetch('/api/attendance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            session_id: session.id,
-            user_id: userId,
-            student_no: cleanNo,
-            full_name: cleanName,
-            status: 'present',
-            excuse: cleanNote || null,
-            marked_at: new Date().toISOString(),
-          }),
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
         });
-        const result = await res.json();
-        const data = result?.row;
-
-        setSavingSessionId(null);
-
-        if (!res.ok || !result?.ok) {
-          setFeedback({
-            type: 'error',
-            text: 'Hatalı – ' + (result?.error || 'Kayıt eklenemedi.'),
-          });
-          return;
+        if (error) {
+          setAuthMessage(error.message);
         }
-
-    if (data) {
-      setLogs((prev) => [data as AttendanceRow, ...prev]);
+      }
+    } catch (err) {
+      console.error(err);
+      setAuthMessage('İşlem sırasında hata oluştu.');
+    } finally {
+      setSubmitting(false);
     }
-
-    setEntryMap((prev) => ({
-      ...prev,
-      [session.id]: {
-        code: '',
-        studentNo: '',
-        fullName: '',
-        note: '',
-      },
-    }));
-    setFeedback({
-      type: 'success',
-      text: `Başarılı — ${cleanNo} - ${cleanName} yoklamaya kaydedildi.`,
-    });
-    await loadAppData(userId);
   }
-
   async function handleDeleteLog(logId: string) {
     if (!isDirector || !userId) return;
     const { error } = await supabase.from('attendance_logs').delete().eq('id', logId);
@@ -500,16 +873,14 @@ export default function HomePage() {
       setFeedback({ type: 'error', text: 'Hatalı — Atama eklenemedi: ' + error.message });
       return;
         }
-        }
-    }
 
     if (data) {
       setAssignments((prev) => [data as unknown as AssignmentRow, ...prev]);
     }
     setRoleTitle('');
     await loadAppData(userId);
-  }
 
+  }
   if (!userId) {
     return (
       <main className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
