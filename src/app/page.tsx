@@ -1088,6 +1088,48 @@ export default function HomePage() {
               Yaklaşan Prova Takvimi (1 Saat Kala Otomatik Bildirim)
             </h2>
           </div>
+            <div className="rounded-xl bg-zinc-950/70 border border-zinc-800 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-zinc-200">Haftalık Otomatik Bildirim Takvimi (1 Saat Kala)</span>
+                <span className="text-[11px] text-zinc-400">Europe/Istanbul</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
+                  <p className="font-semibold text-amber-300">1. Ekip Oyuncuları</p>
+                  <p className="text-zinc-300">Her Pazartesi & Perşembe · Prova <span className="font-mono">17:30</span></p>
+                  <p className="text-[11px] text-emerald-400">Otomatik bildirim: <span className="font-mono">16:30</span> (1 saat kala)</p>
+                </div>
+                <div className="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
+                  <p className="font-semibold text-sky-300">2. Ekip Oyuncuları</p>
+                  <p className="text-zinc-300">Her Salı & Cuma · Prova <span className="font-mono">18:00</span></p>
+                  <p className="text-[11px] text-emerald-400">Otomatik bildirim: <span className="font-mono">17:00</span> (1 saat kala)</p>
+                </div>
+              </div>
+              {isDirector && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSchedTitle('1. Ekip Oyuncuları Provası');
+                      setSchedLocation('1. Ekip Oyuncuları · Pzt/Per 17:30');
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25"
+                  >
+                    + 1. Ekip (17:30) Formu Doldur
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSchedTitle('2. Ekip Oyuncuları Provası');
+                      setSchedLocation('2. Ekip Oyuncuları · Sal/Cum 18:00');
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25"
+                  >
+                    + 2. Ekip (18:00) Formu Doldur
+                  </button>
+                </div>
+              )}
+            </div>
 
           {isDirector && (
             <form
