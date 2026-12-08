@@ -458,13 +458,14 @@ export default function HomePage() {
         (item) =>
           item.session_id === session.id &&
           item.status !== 'invalid_code' &&
-          (item.student_no || '').trim().toLowerCase() === cleanNo.toLowerCase()
+          Boolean(userId) &&
+          item.user_id === userId
       );
       if (alreadyExists) {
         setSavingSessionId(null);
         setFeedback({
           type: 'error',
-          text: `Hatalı – ${cleanNo} numaralı kişi bu oturum için zaten yoklama almış.`,
+          text: 'Hatalı – Bu oturum için zaten yoklama aldın.',
         });
         return;
       }
@@ -1405,6 +1406,9 @@ export default function HomePage() {
                                     <span className="font-mono text-rose-300 bg-red-950/60 border border-red-800/60 px-2 py-0.5 rounded-md">
                                       {l.student_no || 'No Yok'}
                                     </span>
+              <span className="font-mono text-[11px] text-zinc-400 bg-zinc-900/80 border border-zinc-700/70 px-2 py-0.5 rounded-md">
+                IP: {l.ip_address || 'Yok'}
+              </span>
                                     <span className="font-semibold text-zinc-100">
                                       {displayName}
                                     </span>

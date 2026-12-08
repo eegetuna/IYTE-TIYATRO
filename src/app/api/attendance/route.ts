@@ -42,6 +42,35 @@ export async function POST(req: NextRequest) {
     const ipAddress = getClientIp(req);
     const userAgent = req.headers.get('user-agent') || null;
 
+    if (user_id && status !== 'invalid_code') {
+      const { data: existingRow, error: checkError } = await getSupabaseAdmin()
+        .from('attendance_logs')
+        .select('id')
+        .eq('session_id', session_id)
+        .eq('user_id', user_id)
+        .neq('status', 'invalid_code')
+        .limit(1)
+        .maybeSingle();
+
+      if (checkError) {
+        return NextResponse.json(
+          { ok: false, error: checkError.message },
+          { status: 500 }
+        );
+      }
+
+      if (existingRow) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'already_checked_in',
+            error: 'Bu oturum için zaten yoklama aldın.',
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const { data, error } = await getSupabaseAdmin()
       .from('attendance_logs')
       .insert({
