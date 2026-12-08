@@ -116,6 +116,16 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+
+type NoteRow = {
+  id: string;
+  session_id: string | null;
+  user_id: string;
+  author_name: string;
+  scene_ref: string | null;
+  note_text: string;
+  created_at: string;
+};
 export default function HomePage() {
   const [userId, setUserId] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -155,6 +165,14 @@ export default function HomePage() {
   const [category, setCategory] = useState<'cast' | 'crew'>('cast');
   const [roleTitle, setRoleTitle] = useState('');
   const [selectedMemberId, setSelectedMemberId] = useState('');
+  const [notes, setNotes] = useState<NoteRow[]>([]);
+  const [noteSessionId, setNoteSessionId] = useState<string>('');
+  const [noteSceneRef, setNoteSceneRef] = useState<string>('');
+  const [noteText, setNoteText] = useState<string>('');
+  const [savingNote, setSavingNote] = useState<boolean>(false);
+  const [noteFilterSessionId, setNoteFilterSessionId] = useState<string>('all');
+  const [noteFilterAuthor, setNoteFilterAuthor] = useState<string>('all');
+  const [noteSearch, setNoteSearch] = useState<string>('');
 
   const currentRole = normalizeRole(profile?.role);
   const isDirector = currentRole === 'director';
@@ -220,6 +238,13 @@ export default function HomePage() {
       .select('*')
       .order('starts_at', { ascending: true });
     if (scheds) setSchedules(scheds as ScheduleRow[]);
+
+      const { data: noteRows } = await supabase
+        .from('rehearsal_notes')
+        .select('id, session_id, user_id, author_name, scene_ref, note_text, created_at')
+        .order('created_at', { ascending: false })
+        .limit(250);
+      if (noteRows) setNotes(noteRows as NoteRow[]);
 
     const { data: members } = await supabase
       .from('profiles')
@@ -301,6 +326,50 @@ export default function HomePage() {
     if (!isDirector || !userId) return;
     await supabase.from('rehearsal_schedules').delete().eq('id', id);
     setSchedules((prev) => prev.filter((item) => item.id !== id));
+  }
+
+  async function handleCreateNote(e: React.FormEvent) {
+    e.preventDefault();
+    if (!userId || !noteText.trim() || savingNote) return;
+    setSavingNote(true);
+    setFeedback(null);
+    const targetSessionId = noteSessionId || sessions[0]?.id || null;
+    const authorDisplay =
+      profile?.full_name?.trim() ||
+      allProfiles.find((p) => p.id === userId)?.full_name?.trim() ||
+      'Üye';
+    const { data, error } = await supabase
+      .from('rehearsal_notes')
+      .insert({
+        session_id: targetSessionId,
+        user_id: userId,
+        author_name: authorDisplay,
+        scene_ref: noteSceneRef.trim() || null,
+        note_text: noteText.trim(),
+      })
+      .select('id, session_id, user_id, author_name, scene_ref, note_text, created_at')
+      .single();
+    setSavingNote(false);
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı – Not kaydedilemedi: ' + error.message });
+      return;
+    }
+    if (data) {
+      setNotes((prev) => [data as NoteRow, ...prev]);
+    }
+    setNoteText('');
+    setNoteSceneRef('');
+    setFeedback({ type: 'success', text: 'Başarılı – Prova notu kaydedildi.' });
+  }
+
+  async function handleDeleteNote(noteId: string) {
+    if (!userId) return;
+    const { error } = await supabase.from('rehearsal_notes').delete().eq('id', noteId);
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı – Not silinemedi: ' + error.message });
+      return;
+    }
+    setNotes((prev) => prev.filter((n) => n.id !== noteId));
   }
 
   async function handleCreateSession(e: React.FormEvent) {
