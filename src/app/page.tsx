@@ -179,9 +179,40 @@ export default function HomePage() {
 
   function getTeamBucket(value?: string | null): '1' | '2' | null {
     if (!value) return null;
-    const v = value.toLowerCase();
-    if (v.includes('1. ekip') || v.includes('1.ekip') || v.includes('ekip 1') || v.includes('team 1')) return '1';
-    if (v.includes('2. ekip') || v.includes('2.ekip') || v.includes('ekip 2') || v.includes('team 2')) return '2';
+    const v = String(value).toLowerCase().trim();
+    if (
+      v === '1' ||
+      v === '1. ekip' ||
+      v === 'ekip 1' ||
+      v === 'team 1' ||
+      v === 'team1' ||
+      v === 'ekip1' ||
+      v.includes('1. ekip') ||
+      v.includes('1.ekip') ||
+      v.includes('ekip 1') ||
+      v.includes('ekip1') ||
+      v.includes('team 1') ||
+      v.includes('team1') ||
+      v.includes('1.ekip') ||
+      /\b1\s*\.\s*ekip\b/.test(v) ||
+      /\bekip\s*1\b/.test(v)
+    ) return '1';
+    if (
+      v === '2' ||
+      v === '2. ekip' ||
+      v === 'ekip 2' ||
+      v === 'team 2' ||
+      v === 'team2' ||
+      v === 'ekip2' ||
+      v.includes('2. ekip') ||
+      v.includes('2.ekip') ||
+      v.includes('ekip 2') ||
+      v.includes('ekip2') ||
+      v.includes('team 2') ||
+      v.includes('team2') ||
+      /\b2\s*\.\s*ekip\b/.test(v) ||
+      /\bekip\s*2\b/.test(v)
+    ) return '2';
     return null;
   }
   const [noteImageFile, setNoteImageFile] = useState<File | null>(null);
@@ -390,7 +421,7 @@ export default function HomePage() {
         scene_ref: noteSceneRef.trim() || null,
         note_text: noteText.trim(),
       })
-      .select('id, session_id, user_id, author_name, scene_ref, note_text, created_at')
+      .select('*')
       .single();
     setSavingNote(false);
     if (error) {
@@ -399,6 +430,11 @@ export default function HomePage() {
     }
     if (data) {
       setNotes((prev) => [data as NoteRow, ...prev]);
+      setNoteText('');
+      setNoteSceneRef('');
+      setNoteImageFile(null);
+      setNoteImagePreview(null);
+      setFeedback({ type: 'success', text: 'Başarılı - Prova notu kaydedildi.' });
     }
     setNoteText('');
       setNoteImageFile(null);
@@ -1661,11 +1697,13 @@ export default function HomePage() {
             {(() => {
               const visibleAssignments = assignments.filter((a) => {
                 if (isDirector || !myTeamBucket) return true;
+                const memberProf = allProfiles.find((pr) => pr.id === a.user_id);
                 const itemTeam =
                   getTeamBucket(a.title) ||
                   getTeamBucket(a.production_name) ||
-                  getTeamBucket(allProfiles.find((pr) => pr.id === a.user_id)?.role);
-                return !itemTeam || itemTeam === myTeamBucket;
+                  getTeamBucket(memberProf?.role) ||
+                  getTeamBucket((a as { profiles?: { role?: string | null } }).profiles?.role);
+                return itemTeam === myTeamBucket;
               });
               const productions = Array.from(
                 new Set(visibleAssignments.map((a) => a.production_name?.trim() || 'Genel Oyun'))
@@ -1749,6 +1787,89 @@ export default function HomePage() {
 
         {activeTab === 'notes' && (
           <div className="space-y-5">
+            <form
+              onSubmit={handleCreateNote}
+              className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-bold text-base text-zinc-100">Yeni Prova Notu Ekle</h2>
+                {!isDirector && myTeamBucket && (
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    {myTeamBucket}. Ekip Notu Olarak Kaydedilir
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <select
+                  value={noteSessionId}
+                  onChange={(e) => setNoteSessionId(e.target.value)}
+                  className="rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2 text-sm text-zinc-200 outline-none focus:border-red-500"
+                >
+                  <option value="">Genel / Son Oturum</option>
+                  {sessions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title} ({s.session_date})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="Sahne / Bölüm (opsiyonel)"
+                  value={noteSceneRef}
+                  onChange={(e) => setNoteSceneRef(e.target.value)}
+                  className="rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2 text-sm text-zinc-200 placeholder:text-zinc-500 outline-none focus:border-red-500"
+                />
+                <div className="sm:col-span-2 space-y-2">
+                  <label className="block text-xs text-zinc-400">Fotoğraf Ekle (İsteğe Bağlı)</label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      setNoteImageFile(f);
+                      setNoteImagePreview(f ? URL.createObjectURL(f) : null);
+                    }}
+                    className="block w-full text-xs text-zinc-300 file:mr-3 file:rounded-lg file:border-0 file:bg-zinc-800 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-zinc-100 hover:file:bg-zinc-700"
+                  />
+                  {noteImagePreview && (
+                    <div className="inline-block">
+                      <img
+                        src={noteImagePreview}
+                        alt="Seçilen görsel önizleme"
+                        className="h-28 rounded-xl border border-zinc-700 object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNoteImageFile(null);
+                          setNoteImagePreview(null);
+                        }}
+                        className="mt-1 block text-xs text-rose-400 hover:text-rose-300"
+                      >
+                        Görseli kaldır
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <textarea
+                  rows={3}
+                  placeholder="Prova notu yaz..."
+                  value={noteText}
+                  onChange={(e) => setNoteText(e.target.value)}
+                  required
+                  className="sm:col-span-2 rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2 text-sm text-zinc-200 placeholder:text-zinc-500 outline-none focus:border-red-500"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingNote}
+                  className="rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold px-4 py-2 text-sm transition"
+                >
+                  {savingNote ? 'Kaydediliyor...' : 'Notu Kaydet'}
+                </button>
+              </div>
+            </form>
 
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
