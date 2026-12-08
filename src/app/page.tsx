@@ -29,6 +29,7 @@ type AttendanceRow = {
   status: 'present' | 'absent' | 'invalid_code';
   excuse: string | null;
   marked_at?: string;
+  ip_address?: string | null;
 };
 
 type AssignmentRow = {
@@ -453,27 +454,46 @@ export default function HomePage() {
       return;
     }
 
-    const { data, error } = await supabase
-      .from('attendance_logs')
-      .insert({
-        session_id: session.id,
-        user_id: userId,
-        student_no: cleanNo,
-        full_name: cleanName,
-        status: 'present',
-        excuse: cleanNote || null,
-        marked_at: new Date().toISOString(),
-      })
-      .select('*')
-      .single();
+      const alreadyExists = logs.some(
+        (item) =>
+          item.session_id === session.id &&
+          item.status !== 'invalid_code' &&
+          (item.student_no || '').trim().toLowerCase() === cleanNo.toLowerCase()
+      );
+      if (alreadyExists) {
+        setSavingSessionId(null);
+        setFeedback({
+          type: 'error',
+          text: `Hatalı – ${cleanNo} numaralı kişi bu oturum için zaten yoklama almış.`,
+        });
+        return;
+      }
 
-    setSavingSessionId(null);
+      const res = await fetch('/api/attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: session.id,
+          user_id: userId,
+          student_no: cleanNo,
+          full_name: cleanName,
+          status: 'present',
+          excuse: cleanNote || null,
+          marked_at: new Date().toISOString(),
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      setSavingSessionId(null);
 
-    if (error) {
-      setFeedback({ type: 'error', text: 'Hatalı — Kayıt eklenemedi: ' + error.message });
-      return;
-    }
+      if (!res.ok || !payload?.ok) {
+        setFeedback({
+          type: 'error',
+          text: payload?.error || 'Kayıt eklenemedi.',
+        });
+        return;
+      }
 
+      const data = payload.row as AttendanceRow;
     if (data) {
       setLogs((prev) => [data as AttendanceRow, ...prev]);
     }
