@@ -1169,145 +1169,6 @@ export default function HomePage() {
             </h2>
           </div>
 
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3">
-
-              <form onSubmit={handleCreateNote} className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
-                <select
-                  value={noteSessionId || sessions[0]?.id || ''}
-                  onChange={(e) => setNoteSessionId(e.target.value)}
-                  className="rounded-xl bg-zinc-800 border border-zinc-700 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-red-500"
-                >
-                  {sessions.length === 0 ? (
-                    <option value="">Genel Prova Notu</option>
-                  ) : (
-                    sessions.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.title} ({s.session_date})
-                      </option>
-                    ))
-                  )}
-                </select>
-                <input
-                  type="text"
-                  placeholder="Sahne / Dakika / Replik (opsiyonel)"
-                  value={noteSceneRef}
-                  onChange={(e) => setNoteSceneRef(e.target.value)}
-                  className="rounded-xl bg-zinc-800 border border-zinc-700 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-red-500"
-                />
-                <textarea
-                  rows={5}
-                  placeholder="Provada aldığın notları buraya defter gibi yazabilirsin (sahne geçişleri, replik/vurgu notları, ışık/ses veya reji uyarıları)..."
-                  value={noteText}
-                  onChange={(e) => setNoteText(e.target.value)}
-                  required
-                  className="sm:col-span-4 min-h-[130px] rounded-2xl bg-zinc-950/80 border border-zinc-700/90 px-4 py-3 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-red-500 resize-y"
-                />
-                <div className="sm:col-span-4 flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingNote || !noteText.trim()}
-                    className="rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold px-4 py-2 text-xs transition"
-                  >
-                    {savingNote ? 'Kaydediliyor...' : 'Notu Kaydet'}
-                  </button>
-                </div>
-              </form>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-zinc-800">
-                <select
-                  value={noteFilterSessionId}
-                  onChange={(e) => setNoteFilterSessionId(e.target.value)}
-                  className="rounded-xl bg-zinc-950/70 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-200"
-                >
-                  <option value="all">Tüm Oturumlar</option>
-                  {sessions.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.title} ({s.session_date})
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={noteFilterAuthor}
-                  onChange={(e) => setNoteFilterAuthor(e.target.value)}
-                  className="rounded-xl bg-zinc-950/70 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-200"
-                >
-                  <option value="all">Tüm Kişiler</option>
-                  {Array.from(new Set(notes.map((n) => n.author_name))).map((author) => (
-                    <option key={author} value={author}>
-                      {author}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  placeholder="Not veya sahne ara..."
-                  value={noteSearch}
-                  onChange={(e) => setNoteSearch(e.target.value)}
-                  className="rounded-xl bg-zinc-950/70 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-200"
-                />
-              </div>
-
-              {(() => {
-                const filteredNotes = notes.filter((n) => {
-                  if (noteFilterSessionId !== 'all' && n.session_id !== noteFilterSessionId) return false;
-                  if (noteFilterAuthor !== 'all' && n.author_name !== noteFilterAuthor) return false;
-                  if (noteSearch.trim()) {
-                    const q = noteSearch.trim().toLowerCase();
-                    const hay = `${n.author_name} ${n.scene_ref || ''} ${n.note_text}`.toLowerCase();
-                    if (!hay.includes(q)) return false;
-                  }
-                  return true;
-                });
-                if (filteredNotes.length === 0) {
-                  return <p className="text-xs text-zinc-400">Bu filtreye uygun prova notu bulunmuyor.</p>;
-                }
-                return (
-                  <ul className="space-y-1.5 max-h-80 overflow-y-auto pr-1">
-                    {filteredNotes.map((n) => {
-                      const sessTitle = sessions.find((s) => s.id === n.session_id)?.title || 'Genel';
-                      return (
-                        <li
-                          key={n.id}
-                          className="rounded-xl bg-zinc-800/70 border border-zinc-800 px-3 py-2 text-xs flex items-start justify-between gap-3"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-zinc-100">{n.author_name}</span>
-                              <span className="text-[11px] px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-300">
-                                {sessTitle}
-                              </span>
-                              {n.scene_ref && (
-                                <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300">
-                                  {n.scene_ref}
-                                </span>
-                              )}
-                              <span className="text-[11px] text-zinc-400">
-                                {new Date(n.created_at).toLocaleString('tr-TR', {
-                                  day: '2-digit',
-                                  month: '2-digit',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </span>
-                            </div>
-                            <p className="text-zinc-200 whitespace-pre-wrap">{n.note_text}</p>
-                          </div>
-                          {(n.user_id === userId || isDirector) && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteNote(n.id)}
-                              className="text-rose-400 hover:text-rose-300 text-xs shrink-0"
-                            >
-                              Sil
-                            </button>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                );
-              })()}
-            </div>
             <div className="rounded-xl bg-zinc-950/70 border border-zinc-800 p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-zinc-200">Haftalık Otomatik Bildirim Takvimi (1 Saat Kala)</span>
@@ -1800,63 +1661,6 @@ export default function HomePage() {
 
         {activeTab === 'notes' && (
           <div className="space-y-5">
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-bold text-base sm:text-lg text-zinc-100">Prova Not Defteri</h2>
-                  <p className="text-xs sm:text-sm text-zinc-400">Provada herkes kendi notunu defter gibi yazar; prova bitince tüm notlar tek ekranda toplanır.</p>
-                </div>
-                <span className="text-xs sm:text-sm font-mono text-zinc-200 bg-zinc-800 border border-zinc-700 px-3 py-1.5 rounded-xl">
-                  Toplam Not: {notes.length}
-                </span>
-              </div>
-
-              <form onSubmit={handleCreateNote} className="space-y-3 pt-1">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <select
-                    value={noteSessionId || sessions[0]?.id || ''}
-                    onChange={(e) => setNoteSessionId(e.target.value)}
-                    className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2.5 text-sm text-zinc-100 outline-none focus:border-red-500"
-                  >
-                    {sessions.length === 0 ? (
-                      <option value="">Genel Prova Notu</option>
-                    ) : (
-                      sessions.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.title} ({s.session_date})
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  <input
-                    type="text"
-                    placeholder="Sahne / Dakika / Replik (örn. 1. Perde 16 Ocak)"
-                    value={noteSceneRef}
-                    onChange={(e) => setNoteSceneRef(e.target.value)}
-                    className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-red-500"
-                  />
-                </div>
-
-                <textarea
-                  rows={7}
-                  placeholder="Provada aldığın notları buraya defter gibi yazabilirsin (sahne geçişleri, replik/vurgu notları, ışık/ses veya reji uyarıları)..."
-                  value={noteText}
-                  onChange={(e) => setNoteText(e.target.value)}
-                  required
-                  className="w-full min-h-[180px] rounded-2xl bg-zinc-950/90 border border-zinc-700 px-4 py-3.5 text-sm sm:text-base leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-red-500 resize-y"
-                />
-
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingNote || !noteText.trim()}
-                    className="rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold px-5 py-2.5 text-sm transition"
-                  >
-                    {savingNote ? 'Kaydediliyor...' : 'Notu Kaydet'}
-                  </button>
-                </div>
-              </form>
-            </div>
 
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1923,14 +1727,6 @@ export default function HomePage() {
                           key={n.id}
                           className="rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 transition"
                         >
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {filteredNotes.map((n) => {
-                      const sessTitle = sessions.find((s) => s.id === n.session_id)?.title || 'Genel';
-                      return (
-                        <article
-                          key={n.id}
-                          className="rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 transition"
-                        >
                           <div className="space-y-2.5">
                             <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
                               <div className="space-y-1">
@@ -1972,10 +1768,6 @@ export default function HomePage() {
                               {n.note_text}
                             </p>
                           </div>
-                        </article>
-                      );
-                    })}
-                  </div>
                         </article>
                       );
                     })}
