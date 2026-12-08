@@ -1192,13 +1192,13 @@ export default function HomePage() {
                   onChange={(e) => setNoteSceneRef(e.target.value)}
                   className="rounded-xl bg-zinc-800 border border-zinc-700 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-red-500"
                 />
-                <input
-                  type="text"
-                  placeholder="Provada aldığın notu yaz..."
+                <textarea
+                  rows={5}
+                  placeholder="Provada aldığın notları buraya defter gibi yazabilirsin (sahne geçişleri, replik/vurgu notları, ışık/ses veya reji uyarıları)..."
                   value={noteText}
                   onChange={(e) => setNoteText(e.target.value)}
                   required
-                  className="sm:col-span-2 rounded-xl bg-zinc-800 border border-zinc-700 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-red-500"
+                  className="sm:col-span-4 min-h-[130px] rounded-2xl bg-zinc-950/80 border border-zinc-700/90 px-4 py-3 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-red-500 resize-y"
                 />
                 <div className="sm:col-span-4 flex justify-end">
                   <button
