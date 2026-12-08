@@ -1170,11 +1170,6 @@ export default function HomePage() {
           </div>
 
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-mono text-zinc-300 bg-zinc-800 border border-zinc-700 px-2.5 py-1 rounded-lg">
-                  Toplam Not: {notes.length}
-                </span>
-              </div>
 
               <form onSubmit={handleCreateNote} className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
                 <select
@@ -1928,6 +1923,14 @@ export default function HomePage() {
                           key={n.id}
                           className="rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 transition"
                         >
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {filteredNotes.map((n) => {
+                      const sessTitle = sessions.find((s) => s.id === n.session_id)?.title || 'Genel';
+                      return (
+                        <article
+                          key={n.id}
+                          className="rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 transition"
+                        >
                           <div className="space-y-2.5">
                             <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
                               <div className="space-y-1">
@@ -1969,6 +1972,10 @@ export default function HomePage() {
                               {n.note_text}
                             </p>
                           </div>
+                        </article>
+                      );
+                    })}
+                  </div>
                         </article>
                       );
                     })}
