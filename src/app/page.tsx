@@ -125,7 +125,12 @@ type NoteRow = {
   scene_ref: string | null;
   note_text: string;
   created_at: string;
+  team?: string | null;
+  image_url?: string | null;
 };
+
+// Yönetmenin "her iki ekip" için yazdığı notlarda team sütununa yazılan değer.
+const ALL_TEAMS_LABEL = 'Tüm Ekipler';
 export default function HomePage() {
   const [userId, setUserId] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -173,6 +178,7 @@ export default function HomePage() {
   const [noteFilterSessionId, setNoteFilterSessionId] = useState<string>('all');
   const [noteFilterAuthor, setNoteFilterAuthor] = useState<string>('all');
   const [noteSearch, setNoteSearch] = useState<string>('');
+  const [directorNoteTeam, setDirectorNoteTeam] = useState<'1' | '2' | 'all'>('1');
 
   const currentRole = normalizeRole(profile?.role);
   const isDirector = currentRole === 'director';
@@ -241,6 +247,7 @@ export default function HomePage() {
   function canSeeNote(n: NoteRow): boolean {
     if (isDirector) return true;
     if (!myTeamBucket) return false;
+    if (n.team === ALL_TEAMS_LABEL) return true;
     return getNoteTeamBucket(n) === myTeamBucket;
   }
 
@@ -418,8 +425,15 @@ export default function HomePage() {
         uploadedImageUrl = pub?.publicUrl || null;
       }
     }
+    const noteTeam = isDirector ? directorNoteTeam : myTeamBucket;
     const assignedTeamLabel =
-      myTeamBucket === '1' ? '1. Ekip' : myTeamBucket === '2' ? '2. Ekip' : (profile?.role || null);
+      noteTeam === '1'
+        ? '1. Ekip'
+        : noteTeam === '2'
+          ? '2. Ekip'
+          : noteTeam === 'all'
+            ? ALL_TEAMS_LABEL
+            : (profile?.role || null);
     const { data, error } = await supabase
       .from('rehearsal_notes')
       .insert({
@@ -1814,6 +1828,32 @@ export default function HomePage() {
                   </span>
                 )}
               </div>
+              {isDirector && (
+                <div className="space-y-1.5">
+                  <span className="block text-xs text-zinc-400">Bu not hangi ekip için?</span>
+                  <div className="flex flex-wrap gap-2">
+                    {([
+                      { value: '1', label: '1. Ekip' },
+                      { value: '2', label: '2. Ekip' },
+                      { value: 'all', label: 'Her İki Ekip' },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setDirectorNoteTeam(opt.value)}
+                        aria-pressed={directorNoteTeam === opt.value}
+                        className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                          directorNoteTeam === opt.value
+                            ? 'bg-red-600 border-red-500 text-white'
+                            : 'bg-zinc-950/80 border-zinc-800 text-zinc-300 hover:border-zinc-600'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <select
                   value={noteSessionId}
@@ -1956,13 +1996,13 @@ export default function HomePage() {
                 const groupDefs: Array<{ key: '1' | '2' | 'other'; title: string }> = [
                   { key: '1', title: '1. Ekip Notları' },
                   { key: '2', title: '2. Ekip Notları' },
-                  { key: 'other', title: 'Genel / Ekipsiz Notlar' },
+                  { key: 'other', title: isDirector ? 'Her İki Ekip / Ekipsiz Notlar' : 'Her İki Ekibe Notlar' },
                 ];
                 const groups = groupDefs
                   .map((g) => ({
                     ...g,
                     notesList: filteredNotes.filter((n) => {
-                      const b = getNoteTeamBucket(n);
+                      const b = n.team === ALL_TEAMS_LABEL ? null : getNoteTeamBucket(n);
                       return g.key === 'other' ? !b : b === g.key;
                     }),
                   }))
