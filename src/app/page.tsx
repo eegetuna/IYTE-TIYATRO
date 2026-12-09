@@ -1936,68 +1936,108 @@ export default function HomePage() {
                   return true;
                 });
                 if (filteredNotes.length === 0) {
-                  return <p className="text-sm text-zinc-400">Bu filtreye uygun prova notu bulunmuyor.</p>;
-                }
-                return (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {filteredNotes.map((n) => {
-                      const sessTitle = sessions.find((s) => s.id === n.session_id)?.title || 'Genel';
-                      return (
-                        <article
-                          key={n.id}
-                          className="rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 transition"
-                        >
-                          <div className="space-y-2.5">
-                            <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
-                              <div className="space-y-1">
-                                <div className="font-bold text-sm sm:text-base text-zinc-100">
-                                  {n.author_name}
-                                </div>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="text-[11px] px-2 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 text-zinc-200">
-                                    {sessTitle}
-                                  </span>
-                                  {n.scene_ref && (
-                                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300">
-                                      {n.scene_ref}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span className="text-[11px] text-zinc-400">
-                                  {new Date(n.created_at).toLocaleString('tr-TR', {
-                                    day: '2-digit',
-                                    month: '2-digit',
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })}
-                                </span>
-                                {(n.user_id === userId || isDirector) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteNote(n.id)}
-                                    className="text-rose-400 hover:text-rose-300 text-xs font-semibold"
-                                  >
-                                    Sil
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <p className="text-sm sm:text-base leading-relaxed text-zinc-100 whitespace-pre-wrap">
-                              {n.note_text}
-                            </p>
+                  return <p className="text-sm text-zinc-400">Bu filtreye uygun prova notu bulunmuyor.</p>
+                        {(n as { image_url?: string | null }).image_url && (
+                          <div className="pt-1">
+                            <a
+                              href={(n as { image_url?: string | null }).image_url || '#'}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900"
+                            >
+                              <img
+                                src={(n as { image_url?: string | null }).image_url || ''}
+                                alt="Prova notu görseli"
+                                className="max-h-64 w-full object-cover hover:opacity-95 transition"
+                              />
+                            </a>
                           </div>
-                        </article>
-                      );
-                    })}
+                        )};
+                }
+                  const groupDefs: Array<{ key: '1' | '2' | 'other'; title: string }> = [
+                    { key: '1', title: '1. Ekip Notları' },
+                    { key: '2', title: '2. Ekip Notları' },
+                    { key: 'other', title: 'Genel / Ekipsiz Notlar' },
+                  ];
+                  const groups = groupDefs
+                    .map((g) => ({
+                      ...g,
+                      notesList: filteredNotes.filter((n) => {
+                        const b = getNoteTeamBucket(n);
+                        return g.key === 'other' ? !b : b === g.key;
+                      }),
+                    }))
+                    .filter((g) => g.notesList.length > 0);
+
+                  return (
+                    <div className="space-y-6">
+                      {groups.map((grp) => (
+                        <div key={grp.key} className="space-y-3">
+                          <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+                            <h4 className="font-bold text-sm text-zinc-200">{grp.title}</h4>
+                            <span className="text-xs text-zinc-400">{grp.notesList.length} not</span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {grp.notesList.map((n) => {
+                              const sessTitle = sessions.find((s) => s.id === n.session_id)?.title || 'Genel';
+                              const imgUrl = (n as { image_url?: string | null }).image_url;
+                              return (
+                                <article
+                                  key={n.id}
+                                  className="rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 transition"
+                                >
+                                  <div className="space-y-2.5">
+                                    <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
+                                      <div className="space-y-1">
+                                        <div className="font-bold text-sm sm:text-base text-zinc-100">
+                                          {n.author_name}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="text-[11px] px-2 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 text-zinc-200">
+                                            {sessTitle}
+                                          </span>
+                                          {n.scene_ref && (
+                                            <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                                              {n.scene_ref}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <p className="text-sm text-zinc-200 whitespace-pre-wrap break-words leading-relaxed">
+                                      {n.note_text}
+                                    </p>
+                                    {imgUrl && (
+                                      <div className="pt-1">
+                                        <a
+                                          href={imgUrl}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="block overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900"
+                                        >
+                                          <img
+                                            src={imgUrl}
+                                            alt="Prova notu görseli"
+                                            className="max-h-64 w-full object-cover hover:opacity-95 transition"
+                                          />
+                                        </a>
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-zinc-500 pt-1 border-t border-zinc-900">
+                                    {n.created_at ? new Date(n.created_at).toLocaleString('tr-TR') : ''}
+                                  </div>
+                                </article>
                   </div>
                 );
-              })()}
-            </div>
+              });
+            })}
           </div>
-        )}
+        </div>
+      ))}
       </div>
-    </main>
+    );
+      </div>
+      </main>
   );
 }
