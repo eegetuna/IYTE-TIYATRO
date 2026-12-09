@@ -3,7 +3,17 @@
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 
-type RoleCode = 'director' | 'team_1' | 'team_2' | 'admin' | 'member';
+type RoleCode =
+  | 'director'
+  | 'admin'
+  | 'director_1'
+  | 'director_2'
+  | 'reji'
+  | 'team_1'
+  | 'team_2'
+  | 'member';
+
+type NormalizedRole = 'director' | 'director_1' | 'director_2' | 'reji' | 'team_1' | 'team_2';
 
 type Profile = {
   id: string;
@@ -61,15 +71,19 @@ type FeedbackState = {
   text: string;
 } | null;
 
-function normalizeRole(role: string | null | undefined): 'director' | 'team_1' | 'team_2' {
+function normalizeRole(role: string | null | undefined): NormalizedRole {
   if (role === 'director' || role === 'admin') return 'director';
+  if (role === 'director_1' || role === 'director_2' || role === 'reji') return role;
   if (role === 'team_2') return 'team_2';
   return 'team_1';
 }
 
 function getRoleLabel(role: string | null | undefined): string {
   const normalized = normalizeRole(role);
-  if (normalized === 'director') return 'Reji / Yönetmen';
+  if (normalized === 'director') return 'Genel Yönetmen';
+  if (normalized === 'director_1') return '1. Ekip Yönetmeni';
+  if (normalized === 'director_2') return '2. Ekip Yönetmeni';
+  if (normalized === 'reji') return 'Reji';
   if (normalized === 'team_2') return '2. Ekip';
   return '1. Ekip';
 }
@@ -181,13 +195,21 @@ export default function HomePage() {
   const [directorNoteTeam, setDirectorNoteTeam] = useState<'1' | '2' | 'all'>('1');
 
   const currentRole = normalizeRole(profile?.role);
+  // Genel Yönetmen: her iki ekibi görür ve yönetir.
   const isDirector = currentRole === 'director';
+  // Ekip yönetmenleri: tüm yönetim yetkileri var, ama sadece kendi ekiplerini görürler.
+  const isTeamDirector = currentRole === 'director_1' || currentRole === 'director_2';
+  const canManage = isDirector || isTeamDirector;
+  // Yoklama oluşturma, açma ve kapatma.
+  const canManageAttendance = isDirector || currentRole === 'director_1' || currentRole === 'reji';
+  // Yoklama silme, Excel'e aktarma, kayıt silme.
+  const canAdminAttendance = isDirector || currentRole === 'director_1';
 
   function getTeamBucket(value?: string | null): '1' | '2' | null {
     if (!value) return null;
     const v = String(value).toLowerCase().trim();
-    if (v === 'team_1') return '1';
-    if (v === 'team_2') return '2';
+    if (v === 'team_1' || v === 'director_1' || v === 'reji') return '1';
+    if (v === 'team_2' || v === 'director_2') return '2';
     if (
       v === '1' ||
       v === '1. ekip' ||
@@ -251,8 +273,29 @@ export default function HomePage() {
     return getNoteTeamBucket(n) === myTeamBucket;
   }
 
-  const canTakeAttendance = currentRole === 'director' || currentRole === 'team_1';
-  const canSeeAttendanceTab = currentRole === 'director' || currentRole === 'team_1';
+  const canSeeAttendanceTab =
+    currentRole === 'director' ||
+    currentRole === 'director_1' ||
+    currentRole === 'reji' ||
+    currentRole === 'team_1';
+  const canTakeAttendance = canSeeAttendanceTab;
+
+  // Takvim kaydı, oturum gibi başlığından ekibi anlaşılan içerikler: ekipsizse herkese,
+  // ekipliyse sadece o ekibe (Genel Yönetmen hepsini görür).
+  function isVisibleToMyTeam(...texts: Array<string | null | undefined>): boolean {
+    if (isDirector) return true;
+    const bucket = texts.map((t) => getTeamBucket(t)).find(Boolean) || null;
+    return !bucket || bucket === myTeamBucket;
+  }
+  const visibleSchedules = schedules.filter((s) => isVisibleToMyTeam(s.title, s.location));
+  const visibleSessions = sessions.filter((s) => isVisibleToMyTeam(s.title));
+  // Ekip yönetmenleri sadece kendi ekiplerindeki üyelere rol atayabilir.
+  const assignableProfiles = isDirector
+    ? allProfiles
+    : allProfiles.filter((p) => getTeamBucket(p.role) === myTeamBucket);
+  const assignMemberId = assignableProfiles.some((p) => p.id === selectedMemberId)
+    ? selectedMemberId
+    : assignableProfiles[0]?.id || '';
 
   useEffect(() => {
     if (!canSeeAttendanceTab && activeTab === 'attendance') {
@@ -359,7 +402,7 @@ export default function HomePage() {
 
   async function handleCreateSchedule(e: React.FormEvent) {
     e.preventDefault();
-    if (!isDirector || !schedTitle.trim() || !schedStartsAt || !userId || savingSchedule) return;
+    if (!canManage || !schedTitle.trim() || !schedStartsAt || !userId || savingSchedule) return;
 
     setSavingSchedule(true);
     setFeedback(null);
@@ -398,7 +441,7 @@ export default function HomePage() {
   }
 
   async function handleDeleteSchedule(id: string) {
-    if (!isDirector || !userId) return;
+    if (!canManage || !userId) return;
     await supabase.from('rehearsal_schedules').delete().eq('id', id);
     setSchedules((prev) => prev.filter((item) => item.id !== id));
   }
@@ -408,7 +451,7 @@ export default function HomePage() {
     if (!userId || !noteText.trim() || savingNote) return;
     setSavingNote(true);
     setFeedback(null);
-    const targetSessionId = noteSessionId || sessions[0]?.id || null;
+    const targetSessionId = noteSessionId || visibleSessions[0]?.id || null;
     const authorDisplay =
       profile?.full_name?.trim() ||
       allProfiles.find((p) => p.id === userId)?.full_name?.trim() ||
@@ -479,7 +522,7 @@ export default function HomePage() {
 
   async function handleCreateSession(e: React.FormEvent) {
     e.preventDefault();
-    if (!isDirector || !newTitle.trim() || !userId || creatingSession) return;
+    if (!canManageAttendance || !newTitle.trim() || !userId || creatingSession) return;
 
     setCreatingSession(true);
     setFeedback(null);
@@ -690,7 +733,7 @@ export default function HomePage() {
   }
 
   async function toggleSessionStatus(session: SessionRow) {
-    if (!isDirector || !userId || busySessionId) return;
+    if (!canManageAttendance || !userId || busySessionId) return;
     setBusySessionId(session.id);
     setFeedback(null);
 
@@ -735,7 +778,7 @@ export default function HomePage() {
   }
 
   async function handleDeleteSession(sessionId: string) {
-    if (!isDirector || !userId || busySessionId) return;
+    if (!canAdminAttendance || !userId || busySessionId) return;
     setBusySessionId(sessionId);
     setFeedback(null);
 
@@ -756,7 +799,7 @@ export default function HomePage() {
   }
 
   function handleExportToExcel(session: SessionRow, sessionLogs: AttendanceRow[]) {
-    if (!isDirector) return;
+    if (!canAdminAttendance) return;
 
     const validLogs = sessionLogs.filter((l) => l.status !== 'invalid_code');
     if (validLogs.length === 0) {
@@ -1039,7 +1082,7 @@ export default function HomePage() {
     }
   }
   async function handleDeleteLog(logId: string) {
-    if (!isDirector || !userId) return;
+    if (!canAdminAttendance || !userId) return;
     const { error } = await supabase.from('attendance_logs').delete().eq('id', logId);
     if (error) {
       setFeedback({ type: 'error', text: 'Hatalı — Kayıt silinemedi: ' + error.message });
@@ -1051,7 +1094,7 @@ export default function HomePage() {
 
   async function handleAddAssignment(e: React.FormEvent) {
     e.preventDefault();
-    if (!isDirector || !roleTitle.trim() || !selectedMemberId || !userId) return;
+    if (!canManage || !roleTitle.trim() || !assignMemberId || !userId) return;
 
     const { data, error } = await supabase
       .from('assignments')
@@ -1059,7 +1102,7 @@ export default function HomePage() {
         production_name: prodName.trim() || 'Genel',
         category,
         title: roleTitle.trim(),
-        user_id: selectedMemberId,
+        user_id: assignMemberId,
       })
       .select('id, production_name, category, title, user_id, profiles(full_name)')
       .single();
@@ -1171,7 +1214,7 @@ export default function HomePage() {
                 {profile?.full_name || 'Üye'} ·{' '}
                 <span
                   className={
-                    isDirector
+                    canManage || currentRole === 'reji'
                       ? 'text-rose-400 font-medium'
                       : currentRole === 'team_1'
                       ? 'text-emerald-400 font-medium'
@@ -1280,19 +1323,24 @@ export default function HomePage() {
                 <span className="text-[11px] text-zinc-400">Europe/Istanbul</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                {isVisibleToMyTeam('1. Ekip') && (
                 <div className="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
                   <p className="font-semibold text-amber-300">1. Ekip Oyuncuları</p>
                   <p className="text-zinc-300">Her Pazartesi & Perşembe · Prova <span className="font-mono">17:30</span></p>
                   <p className="text-[11px] text-emerald-400">Otomatik bildirim: <span className="font-mono">16:30</span> (1 saat kala)</p>
                 </div>
+                )}
+                {isVisibleToMyTeam('2. Ekip') && (
                 <div className="rounded-lg bg-zinc-900/90 border border-zinc-800 px-3 py-2">
                   <p className="font-semibold text-sky-300">2. Ekip Oyuncuları</p>
                   <p className="text-zinc-300">Her Salı & Cuma · Prova <span className="font-mono">18:00</span></p>
                   <p className="text-[11px] text-emerald-400">Otomatik bildirim: <span className="font-mono">17:00</span> (1 saat kala)</p>
                 </div>
+                )}
               </div>
-              {isDirector && (
+              {canManage && (
                 <div className="flex flex-wrap gap-2 pt-1">
+                  {isVisibleToMyTeam('1. Ekip') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1303,6 +1351,8 @@ export default function HomePage() {
                   >
                     + 1. Ekip (17:30) Formu Doldur
                   </button>
+                  )}
+                  {isVisibleToMyTeam('2. Ekip') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1313,11 +1363,12 @@ export default function HomePage() {
                   >
                     + 2. Ekip (18:00) Formu Doldur
                   </button>
+                  )}
                 </div>
               )}
             </div>
 
-          {isDirector && (
+          {canManage && (
             <form
               onSubmit={handleCreateSchedule}
               className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1"
@@ -1354,11 +1405,11 @@ export default function HomePage() {
             </form>
           )}
 
-          {schedules.length === 0 ? (
+          {visibleSchedules.length === 0 ? (
             <p className="text-xs text-zinc-400">Planlanmış yaklaşan prova bulunmuyor.</p>
           ) : (
             <ul className="space-y-1.5">
-              {schedules.map((item) => (
+              {visibleSchedules.map((item) => (
                 <li
                   key={item.id}
                   className="flex items-center justify-between gap-2 rounded-xl bg-zinc-800/60 border border-zinc-800 px-3.5 py-2 text-xs"
@@ -1378,7 +1429,7 @@ export default function HomePage() {
                       <span className="text-emerald-400 text-[11px]">✓ Bildirim Gönderildi</span>
                     )}
                   </div>
-                  {isDirector && (
+                  {canManage && (
                     <button
                       type="button"
                       onClick={() => handleDeleteSchedule(item.id)}
@@ -1395,7 +1446,7 @@ export default function HomePage() {
 
         {activeTab === 'attendance' && canSeeAttendanceTab && (
           <>
-            {isDirector && (
+            {canManageAttendance && (
               <form
                 onSubmit={handleCreateSession}
                 className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row gap-3"
@@ -1428,13 +1479,13 @@ export default function HomePage() {
               </form>
             )}
 
-            {sessions.length === 0 ? (
+            {visibleSessions.length === 0 ? (
               <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-8 text-center text-sm text-zinc-400">
                 Henüz açılmış bir yoklama oturumu bulunmuyor.
               </div>
             ) : (
               <div className="space-y-4">
-                {sessions.map((s) => {
+                {visibleSessions.map((s) => {
                   const sessionLogs = logs.filter((l) => l.session_id === s.id);
                   const validSessionCount = sessionLogs.filter(
                     (l) => l.status !== 'invalid_code'
@@ -1472,7 +1523,7 @@ export default function HomePage() {
                                 Kalan Süre: {remaining}
                               </span>
                             )}
-                            {isDirector && (
+                            {canManageAttendance && (
                               <span className="text-xs font-mono text-sky-300 bg-sky-500/10 border border-sky-500/30 px-2.5 py-0.5 rounded-md">
                                 Kod: {sessionCodeDisplay || 'Yok'}
                               </span>
@@ -1482,7 +1533,7 @@ export default function HomePage() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          {isDirector && (
+                          {canManageAttendance && (
                             <div className="text-right text-xs mr-1">
                               <p className="text-emerald-400 font-semibold">
                                 Başarılı Kayıt: {validSessionCount}
@@ -1490,9 +1541,9 @@ export default function HomePage() {
                             </div>
                           )}
 
-                          {isDirector && (
+                          {canManageAttendance && (
                             <>
-                              {!isOpen && (
+                              {canAdminAttendance && !isOpen && (
                                 <button
                                   type="button"
                                   onClick={() => handleExportToExcel(s, sessionLogs)}
@@ -1513,6 +1564,7 @@ export default function HomePage() {
                               >
                                 {isOpen ? 'Kapat' : 'Tekrar Aç'}
                               </button>
+                              {canAdminAttendance && (
                               <button
                                 type="button"
                                 disabled={isBusy}
@@ -1521,6 +1573,7 @@ export default function HomePage() {
                               >
                                 Sil
                               </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -1588,13 +1641,13 @@ export default function HomePage() {
                         </form>
                       )}
 
-                      {isDirector && sessionLogs.length > 0 && (
+                      {canManageAttendance && sessionLogs.length > 0 && (
                         <div className="pt-3 border-t border-zinc-800/80 space-y-2">
                           <div className="flex items-center justify-between">
                             <p className="text-xs font-medium text-zinc-400">
                               Yoklama Kayıtları ({sessionLogs.length}):
                             </p>
-                            {isOpen && validSessionCount > 0 && (
+                            {canAdminAttendance && isOpen && validSessionCount > 0 && (
                               <button
                                 type="button"
                                 onClick={() => handleExportToExcel(s, sessionLogs)}
@@ -1645,6 +1698,7 @@ export default function HomePage() {
                                     )}
                                   </div>
 
+                                  {canAdminAttendance && (
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteLog(l.id)}
@@ -1652,6 +1706,7 @@ export default function HomePage() {
                                   >
                                     Sil
                                   </button>
+                                  )}
                                 </li>
                               );
                             })}
@@ -1668,7 +1723,7 @@ export default function HomePage() {
 
         {activeTab === 'roles' && (
           <div className="space-y-5">
-            {isDirector && (
+            {canManage && (
               <form
                 onSubmit={handleAddAssignment}
                 className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3"
@@ -1698,11 +1753,11 @@ export default function HomePage() {
                 />
                 <div className="flex gap-2">
                   <select
-                    value={selectedMemberId}
+                    value={assignMemberId}
                     onChange={(e) => setSelectedMemberId(e.target.value)}
                     className="flex-1 rounded-xl bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm outline-none focus:border-red-500"
                   >
-                    {allProfiles.map((p) => (
+                    {assignableProfiles.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.full_name} ({getRoleLabel(p.role)})
                       </option>
@@ -1861,7 +1916,7 @@ export default function HomePage() {
                   className="rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2 text-sm text-zinc-200 outline-none focus:border-red-500"
                 >
                   <option value="">Genel / Son Oturum</option>
-                  {sessions.map((s) => (
+                  {visibleSessions.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.title} ({s.session_date})
                     </option>
@@ -1948,7 +2003,7 @@ export default function HomePage() {
                   className="rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2 text-sm text-zinc-200"
                 >
                   <option value="all">Tüm Oturumlar</option>
-                  {sessions.map((s) => (
+                  {visibleSessions.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.title} ({s.session_date})
                     </option>
@@ -2042,7 +2097,7 @@ export default function HomePage() {
                                         )}
                                       </div>
                                     </div>
-                                    {(n.user_id === userId || isDirector) && (
+                                    {(n.user_id === userId || canManage) && (
                                       <button
                                         type="button"
                                         onClick={() => handleDeleteNote(n.id)}
