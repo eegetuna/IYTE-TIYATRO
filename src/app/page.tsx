@@ -180,6 +180,8 @@ export default function HomePage() {
   function getTeamBucket(value?: string | null): '1' | '2' | null {
     if (!value) return null;
     const v = String(value).toLowerCase().trim();
+    if (v === 'team_1') return '1';
+    if (v === 'team_2') return '2';
     if (
       v === '1' ||
       v === '1. ekip' ||
@@ -233,6 +235,14 @@ export default function HomePage() {
       .map((a) => getTeamBucket(a.title) || getTeamBucket(a.production_name))
       .find(Boolean) ||
     null;
+
+  // Yönetmen her şeyi görür; diğer üyeler yalnızca kendi ekiplerinin notlarını görür.
+  // Ekibi belirlenemeyen üye veya ekibi belirlenemeyen not gösterilmez.
+  function canSeeNote(n: NoteRow): boolean {
+    if (isDirector) return true;
+    if (!myTeamBucket) return false;
+    return getNoteTeamBucket(n) === myTeamBucket;
+  }
 
   const canTakeAttendance = currentRole === 'director' || currentRole === 'team_1';
   const canSeeAttendanceTab = currentRole === 'director' || currentRole === 'team_1';
@@ -1696,7 +1706,8 @@ export default function HomePage() {
 
             {(() => {
               const visibleAssignments = assignments.filter((a) => {
-                if (isDirector || !myTeamBucket) return true;
+                if (isDirector) return true;
+                if (!myTeamBucket) return false;
                 const memberProf = allProfiles.find((pr) => pr.id === a.user_id);
                 const itemTeam =
                   getTeamBucket(a.title) ||
@@ -1712,7 +1723,11 @@ export default function HomePage() {
                 return (
                   <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
                     <p className="text-xs text-zinc-400">
-                      {myTeamBucket ? `${myTeamBucket}. Ekip için henüz oyun ataması yapılmamış.` : 'Henüz atama yapılmamış.'}
+                      {isDirector
+                        ? 'Henüz atama yapılmamış.'
+                        : myTeamBucket
+                          ? `${myTeamBucket}. Ekip için henüz oyun ataması yapılmamış.`
+                          : 'Ekibin henüz belirlenmemiş. Oyun ve kadroyu görebilmek için yönetmenin seni bir ekibe ataması gerekiyor.'}
                     </p>
                   </div>
                 );
@@ -1905,7 +1920,7 @@ export default function HomePage() {
                   className="rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2 text-sm text-zinc-200"
                 >
                   <option value="all">Tüm Kişiler</option>
-                  {Array.from(new Set(notes.filter((n) => isDirector || !myTeamBucket || !getNoteTeamBucket(n) || getNoteTeamBucket(n) === myTeamBucket).map((n) => n.author_name))).map((author) => (
+                  {Array.from(new Set(notes.filter(canSeeNote).map((n) => n.author_name))).map((author) => (
                     <option key={author} value={author}>
                       {author}
                     </option>
@@ -1922,10 +1937,7 @@ export default function HomePage() {
 
               {(() => {
                 const filteredNotes = notes.filter((n) => {
-                  if (!isDirector && myTeamBucket) {
-                    const noteTeam = getNoteTeamBucket(n);
-                    if (noteTeam && noteTeam !== myTeamBucket) return false;
-                  }
+                  if (!canSeeNote(n)) return false;
                   if (noteFilterSessionId !== 'all' && n.session_id !== noteFilterSessionId) return false;
                   if (noteFilterAuthor !== 'all' && n.author_name !== noteFilterAuthor) return false;
                   if (noteSearch.trim()) {
@@ -1935,6 +1947,9 @@ export default function HomePage() {
                   }
                   return true;
                 });
+                if (!isDirector && !myTeamBucket) {
+                  return <p className="text-sm text-zinc-400">Ekibin henüz belirlenmemiş. Notları görebilmek için yönetmenin seni bir ekibe ataması gerekiyor.</p>;
+                }
                 if (filteredNotes.length === 0) {
                   return <p className="text-sm text-zinc-400">Bu filtreye uygun prova notu bulunmuyor.</p>;
                 }
