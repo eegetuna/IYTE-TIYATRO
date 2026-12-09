@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase';
 type RoleCode =
   | 'director'
   | 'admin'
+  | 'board'
   | 'director_1'
   | 'director_2'
   | 'reji'
@@ -13,7 +14,7 @@ type RoleCode =
   | 'team_2'
   | 'member';
 
-type NormalizedRole = 'director' | 'director_1' | 'director_2' | 'reji' | 'team_1' | 'team_2';
+type NormalizedRole = 'director' | 'board' | 'director_1' | 'director_2' | 'reji' | 'team_1' | 'team_2';
 
 type Profile = {
   id: string;
@@ -73,6 +74,7 @@ type FeedbackState = {
 
 function normalizeRole(role: string | null | undefined): NormalizedRole {
   if (role === 'director' || role === 'admin') return 'director';
+  if (role === 'board') return 'board';
   if (role === 'director_1' || role === 'director_2' || role === 'reji') return role;
   if (role === 'team_2') return 'team_2';
   return 'team_1';
@@ -80,7 +82,8 @@ function normalizeRole(role: string | null | undefined): NormalizedRole {
 
 function getRoleLabel(role: string | null | undefined): string {
   const normalized = normalizeRole(role);
-  if (normalized === 'director') return 'Genel Yönetmen';
+  if (normalized === 'director') return 'Yönetici';
+  if (normalized === 'board') return 'Yönetim Kurulu';
   if (normalized === 'director_1') return '1. Ekip Yönetmeni';
   if (normalized === 'director_2') return '2. Ekip Yönetmeni';
   if (normalized === 'reji') return 'Reji';
@@ -195,7 +198,10 @@ export default function HomePage() {
   const [directorNoteTeam, setDirectorNoteTeam] = useState<'1' | '2' | 'all'>('1');
 
   const currentRole = normalizeRole(profile?.role);
-  // Genel Yönetmen: her iki ekibi görür ve yönetir.
+  // Yönetici ve Yönetim Kurulu: tam yetki, her iki ekibi görür ve yönetir.
+  const seesAllTeams = currentRole === 'director' || currentRole === 'board';
+  // Yönetim Kurulu her şeyi görür ama yoklama alamaz, not ekleyemez, rol atayamaz.
+  const isBoard = currentRole === 'board';
   const isDirector = currentRole === 'director';
   // Ekip yönetmenleri: tüm yönetim yetkileri var, ama sadece kendi ekiplerini görürler.
   const isTeamDirector = currentRole === 'director_1' || currentRole === 'director_2';
@@ -204,6 +210,11 @@ export default function HomePage() {
   const canManageAttendance = isDirector || currentRole === 'director_1' || currentRole === 'reji';
   // Yoklama silme, Excel'e aktarma, kayıt silme.
   const canAdminAttendance = isDirector || currentRole === 'director_1';
+  // Yoklama kodunu, sayısını ve kayıtlarını görme.
+  const canViewAttendanceDetails = canManageAttendance || isBoard;
+  // Takvim yönetimi: Yönetim Kurulu takvime prova ekleyemez/silemez.
+  const canManageSchedule = canManage;
+  const canAddNotes = !isBoard;
 
   function getTeamBucket(value?: string | null): '1' | '2' | null {
     if (!value) return null;
@@ -267,23 +278,23 @@ export default function HomePage() {
   // Yönetmen her şeyi görür; diğer üyeler yalnızca kendi ekiplerinin notlarını görür.
   // Ekibi belirlenemeyen üye veya ekibi belirlenemeyen not gösterilmez.
   function canSeeNote(n: NoteRow): boolean {
-    if (isDirector) return true;
+    if (seesAllTeams) return true;
     if (!myTeamBucket) return false;
     if (n.team === ALL_TEAMS_LABEL) return true;
     return getNoteTeamBucket(n) === myTeamBucket;
   }
 
   const canSeeAttendanceTab =
-    currentRole === 'director' ||
+    seesAllTeams ||
     currentRole === 'director_1' ||
     currentRole === 'reji' ||
     currentRole === 'team_1';
-  const canTakeAttendance = canSeeAttendanceTab;
+  const canTakeAttendance = canSeeAttendanceTab && !isBoard;
 
   // Takvim kaydı, oturum gibi başlığından ekibi anlaşılan içerikler: ekipsizse herkese,
-  // ekipliyse sadece o ekibe (Genel Yönetmen hepsini görür).
+  // ekipliyse sadece o ekibe (Yönetici ve Yönetim Kurulu hepsini görür).
   function isVisibleToMyTeam(...texts: Array<string | null | undefined>): boolean {
-    if (isDirector) return true;
+    if (seesAllTeams) return true;
     const bucket = texts.map((t) => getTeamBucket(t)).find(Boolean) || null;
     return !bucket || bucket === myTeamBucket;
   }
@@ -402,7 +413,7 @@ export default function HomePage() {
 
   async function handleCreateSchedule(e: React.FormEvent) {
     e.preventDefault();
-    if (!canManage || !schedTitle.trim() || !schedStartsAt || !userId || savingSchedule) return;
+    if (!canManageSchedule || !schedTitle.trim() || !schedStartsAt || !userId || savingSchedule) return;
 
     setSavingSchedule(true);
     setFeedback(null);
@@ -441,14 +452,14 @@ export default function HomePage() {
   }
 
   async function handleDeleteSchedule(id: string) {
-    if (!canManage || !userId) return;
+    if (!canManageSchedule || !userId) return;
     await supabase.from('rehearsal_schedules').delete().eq('id', id);
     setSchedules((prev) => prev.filter((item) => item.id !== id));
   }
 
   async function handleCreateNote(e: React.FormEvent) {
     e.preventDefault();
-    if (!userId || !noteText.trim() || savingNote) return;
+    if (!canAddNotes || !userId || !noteText.trim() || savingNote) return;
     setSavingNote(true);
     setFeedback(null);
     const targetSessionId = noteSessionId || visibleSessions[0]?.id || null;
@@ -1214,7 +1225,7 @@ export default function HomePage() {
                 {profile?.full_name || 'Üye'} ·{' '}
                 <span
                   className={
-                    canManage || currentRole === 'reji'
+                    canManage || isBoard || currentRole === 'reji'
                       ? 'text-rose-400 font-medium'
                       : currentRole === 'team_1'
                       ? 'text-emerald-400 font-medium'
@@ -1338,7 +1349,7 @@ export default function HomePage() {
                 </div>
                 )}
               </div>
-              {canManage && (
+              {canManageSchedule && (
                 <div className="flex flex-wrap gap-2 pt-1">
                   {isVisibleToMyTeam('1. Ekip') && (
                   <button
@@ -1368,7 +1379,7 @@ export default function HomePage() {
               )}
             </div>
 
-          {canManage && (
+          {canManageSchedule && (
             <form
               onSubmit={handleCreateSchedule}
               className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1"
@@ -1429,7 +1440,7 @@ export default function HomePage() {
                       <span className="text-emerald-400 text-[11px]">✓ Bildirim Gönderildi</span>
                     )}
                   </div>
-                  {canManage && (
+                  {canManageSchedule && (
                     <button
                       type="button"
                       onClick={() => handleDeleteSchedule(item.id)}
@@ -1523,7 +1534,7 @@ export default function HomePage() {
                                 Kalan Süre: {remaining}
                               </span>
                             )}
-                            {canManageAttendance && (
+                            {canViewAttendanceDetails && (
                               <span className="text-xs font-mono text-sky-300 bg-sky-500/10 border border-sky-500/30 px-2.5 py-0.5 rounded-md">
                                 Kod: {sessionCodeDisplay || 'Yok'}
                               </span>
@@ -1533,7 +1544,7 @@ export default function HomePage() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          {canManageAttendance && (
+                          {canViewAttendanceDetails && (
                             <div className="text-right text-xs mr-1">
                               <p className="text-emerald-400 font-semibold">
                                 Başarılı Kayıt: {validSessionCount}
@@ -1641,7 +1652,7 @@ export default function HomePage() {
                         </form>
                       )}
 
-                      {canManageAttendance && sessionLogs.length > 0 && (
+                      {canViewAttendanceDetails && sessionLogs.length > 0 && (
                         <div className="pt-3 border-t border-zinc-800/80 space-y-2">
                           <div className="flex items-center justify-between">
                             <p className="text-xs font-medium text-zinc-400">
@@ -1775,7 +1786,7 @@ export default function HomePage() {
 
             {(() => {
               const visibleAssignments = assignments.filter((a) => {
-                if (isDirector) return true;
+                if (seesAllTeams) return true;
                 if (!myTeamBucket) return false;
                 const memberProf = allProfiles.find((pr) => pr.id === a.user_id);
                 const itemTeam =
@@ -1792,7 +1803,7 @@ export default function HomePage() {
                 return (
                   <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
                     <p className="text-xs text-zinc-400">
-                      {isDirector
+                      {seesAllTeams
                         ? 'Henüz atama yapılmamış.'
                         : myTeamBucket
                           ? `${myTeamBucket}. Ekip için henüz oyun ataması yapılmamış.`
@@ -1811,7 +1822,7 @@ export default function HomePage() {
                       <div key={prod} className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
                           <h2 className="font-bold text-base text-zinc-100">{prod}</h2>
-                          {!isDirector && myTeamBucket && (
+                          {!seesAllTeams && myTeamBucket && (
                             <span className="text-xs px-2.5 py-1 rounded-full bg-red-600/15 text-red-300 border border-red-500/30">
                               {myTeamBucket}. Ekip Kadrosu
                             </span>
@@ -1871,6 +1882,7 @@ export default function HomePage() {
 
         {activeTab === 'notes' && (
           <div className="space-y-5">
+            {canAddNotes && (
             <form
               onSubmit={handleCreateNote}
               className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-3"
@@ -1980,13 +1992,14 @@ export default function HomePage() {
                 </button>
               </div>
             </form>
+            )}
 
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-bold text-base text-zinc-100">Prova Sonrası Tüm Notlar</h3>
-                    {!isDirector && myTeamBucket && (
+                    {!seesAllTeams && myTeamBucket && (
                       <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
                         Sadece {myTeamBucket}. Ekip Notları
                       </span>
@@ -2042,7 +2055,7 @@ export default function HomePage() {
                   }
                   return true;
                 });
-                if (!isDirector && !myTeamBucket) {
+                if (!seesAllTeams && !myTeamBucket) {
                   return <p className="text-sm text-zinc-400">Ekibin henüz belirlenmemiş. Notları görebilmek için yönetmenin seni bir ekibe ataması gerekiyor.</p>;
                 }
                 if (filteredNotes.length === 0) {
@@ -2051,7 +2064,7 @@ export default function HomePage() {
                 const groupDefs: Array<{ key: '1' | '2' | 'other'; title: string }> = [
                   { key: '1', title: '1. Ekip Notları' },
                   { key: '2', title: '2. Ekip Notları' },
-                  { key: 'other', title: isDirector ? 'Her İki Ekip / Ekipsiz Notlar' : 'Her İki Ekibe Notlar' },
+                  { key: 'other', title: seesAllTeams ? 'Her İki Ekip / Ekipsiz Notlar' : 'Her İki Ekibe Notlar' },
                 ];
                 const groups = groupDefs
                   .map((g) => ({
