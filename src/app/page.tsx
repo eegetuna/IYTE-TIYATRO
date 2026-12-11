@@ -2,6 +2,12 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
+import AssignmentDetail from '@/components/AssignmentDetail';
+import {
+  buildAttendanceReport,
+  buildAttendanceReportHtml,
+  type ReportLog,
+} from '@/lib/attendanceReport';
 
 type RoleCode =
   | 'director'
@@ -29,6 +35,7 @@ type SessionRow = {
   status: 'open' | 'closed';
   join_code: string | number | null;
   expires_at: string | null;
+  created_at?: string | null;
 };
 
 type AttendanceRow = {
@@ -89,6 +96,36 @@ function getRoleLabel(role: string | null | undefined): string {
   if (normalized === 'reji') return 'Reji';
   if (normalized === 'team_2') return '2. Ekip';
   return '1. Ekip';
+}
+
+function notesSeenKey(uid: string): string {
+  return `notesLastSeen:${uid}`;
+}
+
+// Kullanıcının notları en son gördüğü an. İlk kez açılıyorsa "şimdi" kabul edilir,
+// böylece eski notların hepsi birden "yeni" görünmez.
+function readNotesLastSeen(uid: string): number {
+  if (typeof window === 'undefined') return Date.now();
+  const stored = Number(window.localStorage.getItem(notesSeenKey(uid)) || 0);
+  if (stored > 0) return stored;
+  const now = Date.now();
+  window.localStorage.setItem(notesSeenKey(uid), String(now));
+  return now;
+}
+
+function translateAuthError(message: string): string {
+  const m = message.toLowerCase();
+  if (m.includes('rate limit') || m.includes('too many'))
+    return 'Şu anda çok fazla kayıt/e-posta isteği var. Lütfen biraz sonra tekrar dene veya yöneticiye haber ver.';
+  if (m.includes('email not confirmed'))
+    return 'E-posta adresin henüz onaylanmamış. Gelen kutundaki (veya spam klasöründeki) onay bağlantısına tıkla.';
+  if (m.includes('invalid login credentials')) return 'E-posta veya şifre hatalı.';
+  if (m.includes('already registered') || m.includes('already been registered'))
+    return 'Bu e-posta adresiyle zaten bir hesap var. Giriş yapmayı dene.';
+  if (m.includes('password should be at least'))
+    return 'Şifre en az 6 karakter olmalı.';
+  if (m.includes('invalid') && m.includes('email')) return 'Geçerli bir e-posta adresi gir.';
+  return message;
 }
 
 function generateSixDigitCode(): string {
@@ -161,6 +198,7 @@ export default function HomePage() {
   const [activeTab, setActiveTab] = useState<'attendance' | 'roles' | 'notes'>('attendance');
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [logs, setLogs] = useState<AttendanceRow[]>([]);
+  const [myLogs, setMyLogs] = useState<ReportLog[]>([]);
   const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRow[]>([]);
   const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
@@ -196,6 +234,12 @@ export default function HomePage() {
   const [noteFilterAuthor, setNoteFilterAuthor] = useState<string>('all');
   const [noteSearch, setNoteSearch] = useState<string>('');
   const [directorNoteTeam, setDirectorNoteTeam] = useState<'1' | '2' | 'all'>('1');
+  const [exportingReport, setExportingReport] = useState(false);
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
+  // "Yeni not" takibi: kullanıcının notları en son gördüğü an (cihazda saklanır)
+  // ve bu ziyarette parlatılacak notlar için başlangıç anı.
+  const [notesLastSeen, setNotesLastSeen] = useState<number | null>(null);
+  const [notesHighlightSince, setNotesHighlightSince] = useState<number | null>(null);
 
   const currentRole = normalizeRole(profile?.role);
   // Yönetici ve Yönetim Kurulu: tam yetki, her iki ekibi görür ve yönetir.
@@ -210,6 +254,8 @@ export default function HomePage() {
   const canManageAttendance = isDirector || currentRole === 'director_1' || currentRole === 'reji';
   // Yoklama silme, Excel'e aktarma, kayıt silme.
   const canAdminAttendance = isDirector || currentRole === 'director_1';
+  // Toplu devam raporunu indirme: Reji de indirebilir.
+  const canExportReport = canAdminAttendance || currentRole === 'reji';
   // Yoklama kodunu, sayısını ve kayıtlarını görme.
   const canViewAttendanceDetails = canManageAttendance || isBoard;
   // Takvim yönetimi: Yönetim Kurulu takvime prova ekleyemez/silemez.
@@ -284,6 +330,37 @@ export default function HomePage() {
     return getNoteTeamBucket(n) === myTeamBucket;
   }
 
+  function noteTime(n: NoteRow): number {
+    return new Date(n.created_at).getTime() || 0;
+  }
+  // Başkası tarafından, kullanıcının notları en son görmesinden sonra eklenen not.
+  function isNewNote(n: NoteRow): boolean {
+    return notesHighlightSince !== null && n.user_id !== userId && noteTime(n) > notesHighlightSince;
+  }
+  const unseenNoteCount =
+    notesLastSeen === null
+      ? 0
+      : notes.filter((n) => canSeeNote(n) && n.user_id !== userId && noteTime(n) > notesLastSeen).length;
+
+  function markNotesSeen() {
+    if (!userId) return;
+    const now = Date.now();
+    window.localStorage.setItem(notesSeenKey(userId), String(now));
+    setNotesLastSeen(now);
+  }
+
+  function switchTab(tab: 'attendance' | 'roles' | 'notes') {
+    if (tab === 'notes' && activeTab !== 'notes') {
+      // Bu ziyarette, en son görülmeden sonra gelen notlar parlatılır.
+      setNotesHighlightSince(notesLastSeen ?? Date.now());
+      markNotesSeen();
+    } else if (tab !== 'notes' && activeTab === 'notes') {
+      // Sekmedeyken canlı gelen notlar da görülmüş sayılır.
+      markNotesSeen();
+    }
+    setActiveTab(tab);
+  }
+
   const canSeeAttendanceTab =
     seesAllTeams ||
     currentRole === 'director_1' ||
@@ -300,6 +377,12 @@ export default function HomePage() {
   }
   const visibleSchedules = schedules.filter((s) => isVisibleToMyTeam(s.title, s.location));
   const visibleSessions = sessions.filter((s) => isVisibleToMyTeam(s.title));
+  // 1. Ekip üyesinin kendi devam durumu (toplu raporla aynı kural: ilk yoklamasından itibaren).
+  const showMyAttendance = currentRole === 'team_1';
+  const myAttendance =
+    showMyAttendance && userId
+      ? buildAttendanceReport(visibleSessions, myLogs, [], [userId]).rows[0] ?? null
+      : null;
   // Ekip yönetmenleri sadece kendi ekiplerindeki üyelere rol atayabilir.
   const assignableProfiles = isDirector
     ? allProfiles
@@ -334,6 +417,7 @@ export default function HomePage() {
   }, []);
 
   const loadAppData = useCallback(async (uid: string) => {
+    setNotesLastSeen((prev) => prev ?? readNotesLastSeen(uid));
     const { data: prof } = await supabase
       .from('profiles')
       .select('id, full_name, role')
@@ -355,6 +439,12 @@ export default function HomePage() {
       .select('*')
       .order('marked_at', { ascending: false });
     if (att) setLogs(att as AttendanceRow[]);
+
+    const { data: mine } = await supabase
+      .from('attendance_logs')
+      .select('session_id, user_id, status, student_no, full_name')
+      .eq('user_id', uid);
+    if (mine) setMyLogs(mine as ReportLog[]);
 
     const { data: assigns } = await supabase
       .from('assignments')
@@ -911,6 +1001,61 @@ export default function HomePage() {
     });
   }
 
+  async function handleExportAttendanceReport() {
+    if (!canExportReport || exportingReport) return;
+    setExportingReport(true);
+    setFeedback(null);
+    try {
+      // Supabase tek sorguda en fazla 1000 satır döndürür; tüm kayıtları sayfa sayfa çek.
+      const allLogs: AttendanceRow[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from('attendance_logs')
+          .select('*')
+          .order('marked_at', { ascending: true })
+          .range(from, from + 999);
+        if (error) throw new Error(error.message);
+        allLogs.push(...((data || []) as AttendanceRow[]));
+        if (!data || data.length < 1000) break;
+      }
+
+      if (visibleSessions.length === 0) {
+        setFeedback({ type: 'error', text: 'Hatalı — Rapora eklenecek yoklama oturumu bulunmuyor.' });
+        return;
+      }
+
+      // Yoklama vermesi beklenen kişiler: 1. Ekip üyeleri (yoklama 1. Ekip için alınıyor).
+      const expectedUserIds = allProfiles
+        .filter((p) => normalizeRole(p.role) === 'team_1')
+        .map((p) => p.id);
+      const report = buildAttendanceReport(visibleSessions, allLogs, allProfiles, expectedUserIds);
+      const html = buildAttendanceReportHtml(report, new Date());
+
+      const blob = new Blob(['﻿' + html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const fileName = `prova_devam_raporu_${new Date().toISOString().slice(0, 10)}.xls`;
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', fileName);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      setFeedback({
+        type: 'success',
+        text: `Başarılı — "${fileName}" indirildi (${report.sessions.length} yoklama, ${report.rows.length} kişi).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — Devam raporu hazırlanamadı: ' + (err instanceof Error ? err.message : String(err)),
+      });
+    } finally {
+      setExportingReport(false);
+    }
+  }
+
   useEffect(() => {
       if (!userId) return;
   
@@ -939,6 +1084,11 @@ export default function HomePage() {
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'profiles' },
+          () => loadAppData(userId)
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'rehearsal_notes' },
           () => loadAppData(userId)
         )
         .subscribe();
@@ -1065,15 +1215,24 @@ export default function HomePage() {
 
     try {
       if (isRegister) {
-        const { error } = await supabase.auth.signUp({
+        const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
-          options: { data: { full_name: fullName.trim() } },
+          options: {
+            data: { full_name: fullName.trim() },
+            // Onay bağlantısı localhost yerine sitenin kendi adresine dönsün.
+            emailRedirectTo: window.location.origin,
+          },
         });
         if (error) {
-          setAuthMessage(error.message);
+          setAuthMessage(translateAuthError(error.message));
+        } else if (data.session) {
+          // Supabase'de e-posta onayı kapalıysa kullanıcı doğrudan giriş yapmış olur.
+          setAuthMessage('');
         } else {
-          setAuthMessage('Kayıt oluşturuldu! Giriş yapabilirsin.');
+          setAuthMessage(
+            'Kayıt oluşturuldu! E-posta adresine gelen onay bağlantısına tıkladıktan sonra giriş yapabilirsin. (Gelen kutunu ve spam klasörünü kontrol et.)'
+          );
           setIsRegister(false);
         }
       } else {
@@ -1082,7 +1241,7 @@ export default function HomePage() {
           password,
         });
         if (error) {
-          setAuthMessage(error.message);
+          setAuthMessage(translateAuthError(error.message));
         }
       }
     } catch (err) {
@@ -1129,6 +1288,47 @@ export default function HomePage() {
     setRoleTitle('');
     await loadAppData(userId);
 
+  }
+
+  async function handleDeleteAssignment(assignmentId: string) {
+    if (!canManage || !userId) return;
+    if (!window.confirm('Bu atama, kostüm listesi ve notlarıyla birlikte silinsin mi?')) return;
+    const { error } = await supabase.from('assignments').delete().eq('id', assignmentId);
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Atama silinemedi: ' + error.message });
+      return;
+    }
+    setAssignments((prev) => prev.filter((a) => a.id !== assignmentId));
+    setSelectedAssignmentId(null);
+    setFeedback({ type: 'success', text: 'Başarılı — Atama silindi.' });
+  }
+
+  // Oyunu siler: kullanıcının gördüğü (kendi ekibine ait) tüm atamaları kaldırır.
+  async function handleDeleteProduction(prod: string, assignmentIds: string[]) {
+    if (!canManage || !userId || assignmentIds.length === 0) return;
+    if (
+      !window.confirm(
+        `"${prod}" oyunu ve altındaki ${assignmentIds.length} atama (kostüm listeleri ve notlarıyla) kalıcı olarak silinsin mi?`
+      )
+    )
+      return;
+    const { error } = await supabase.from('assignments').delete().in('id', assignmentIds);
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Oyun silinemedi: ' + error.message });
+      return;
+    }
+    setAssignments((prev) => prev.filter((a) => !assignmentIds.includes(a.id)));
+    setSelectedAssignmentId(null);
+    setFeedback({ type: 'success', text: `Başarılı — "${prod}" silindi.` });
+  }
+
+  // Oyunun altına oyuncu eklemek için üstteki formu o oyunla doldurur.
+  function startAddToProduction(prod: string) {
+    setProdName(prod);
+    setCategory('cast');
+    const input = document.getElementById('assignment-role-input') as HTMLInputElement | null;
+    input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    input?.focus();
   }
   if (!userId) {
     return (
@@ -1267,7 +1467,7 @@ export default function HomePage() {
         <div className="max-w-4xl mx-auto px-4 flex gap-2 pb-3">
           {canSeeAttendanceTab && (
             <button
-              onClick={() => setActiveTab('attendance')}
+              onClick={() => switchTab('attendance')}
               className={`px-4 py-2 rounded-xl text-sm font-medium transition ${
                 activeTab === 'attendance'
                   ? 'bg-red-600 text-white'
@@ -1278,7 +1478,7 @@ export default function HomePage() {
             </button>
           )}
           <button
-            onClick={() => setActiveTab('roles')}
+            onClick={() => switchTab('roles')}
             className={`px-4 py-2 rounded-xl text-sm font-medium transition ${
               activeTab === 'roles'
                 ? 'bg-red-600 text-white'
@@ -1289,7 +1489,7 @@ export default function HomePage() {
           </button>
             <button
               type="button"
-              onClick={() => setActiveTab('notes')}
+              onClick={() => switchTab('notes')}
               className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${
                 activeTab === 'notes'
                   ? 'bg-red-600 text-white'
@@ -1297,6 +1497,11 @@ export default function HomePage() {
               }`}
             >
               Prova Notları
+              {activeTab !== 'notes' && unseenNoteCount > 0 && (
+                <span className="ml-1.5 inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-zinc-950">
+                  {unseenNoteCount}
+                </span>
+              )}
             </button>
         </div>
       </header>
@@ -1318,6 +1523,33 @@ export default function HomePage() {
             >
               Kapat
             </button>
+          </div>
+        )}
+
+        {showMyAttendance && (
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3">
+            <h2 className="font-bold text-sm text-zinc-200">Prova Devam Durumun</h2>
+            {myAttendance ? (
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-xl bg-emerald-950/40 border border-emerald-600/40 px-3 py-2.5 text-center">
+                  <p className="text-2xl font-bold text-emerald-300">{myAttendance.attended}</p>
+                  <p className="text-[11px] text-emerald-200/80">Geldiğin prova</p>
+                </div>
+                <div className="rounded-xl bg-rose-950/40 border border-rose-600/40 px-3 py-2.5 text-center">
+                  <p className="text-2xl font-bold text-rose-300">{myAttendance.absences}</p>
+                  <p className="text-[11px] text-rose-200/80">Gelmediğin prova</p>
+                </div>
+                <div className="rounded-xl bg-zinc-950/70 border border-zinc-800 px-3 py-2.5 text-center">
+                  <p className="text-2xl font-bold text-zinc-100">
+                    %{Math.round((myAttendance.attended / Math.max(1, myAttendance.attended + myAttendance.absences)) * 100)}
+                  </p>
+                  <p className="text-[11px] text-zinc-400">Devam oranı</p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-400">Henüz geçerli bir yoklama kaydın yok.</p>
+            )}
+            <p className="text-[11px] text-zinc-500">İlk yoklamandan itibaren alınan tüm yoklamalar sayılır.</p>
           </div>
         )}
 
@@ -1488,6 +1720,25 @@ export default function HomePage() {
                   {creatingSession ? 'Açılıyor...' : 'Yoklamayı Aç'}
                 </button>
               </form>
+            )}
+
+            {canExportReport && (
+              <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <h2 className="font-bold text-sm text-zinc-200">Toplu Devam Raporu</h2>
+                  <p className="text-xs text-zinc-400">
+                    Tüm yoklamalar tek dosyada: kim hangi provaya geldi, toplam katılım ve devamsızlık sayısı.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportAttendanceReport}
+                  disabled={exportingReport}
+                  className="rounded-xl bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 border border-sky-500/40 disabled:opacity-50 font-semibold px-4 py-2 text-xs whitespace-nowrap"
+                >
+                  {exportingReport ? 'Hazırlanıyor...' : 'Devam Raporunu İndir'}
+                </button>
+              </div>
             )}
 
             {visibleSessions.length === 0 ? (
@@ -1756,6 +2007,7 @@ export default function HomePage() {
                 </select>
                 <input
                   type="text"
+                  id="assignment-role-input"
                   placeholder="Karakter veya Ekip adı"
                   value={roleTitle}
                   onChange={(e) => setRoleTitle(e.target.value)}
@@ -1822,11 +2074,31 @@ export default function HomePage() {
                       <div key={prod} className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
                           <h2 className="font-bold text-base text-zinc-100">{prod}</h2>
-                          {!seesAllTeams && myTeamBucket && (
-                            <span className="text-xs px-2.5 py-1 rounded-full bg-red-600/15 text-red-300 border border-red-500/30">
-                              {myTeamBucket}. Ekip Kadrosu
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            {!seesAllTeams && myTeamBucket && (
+                              <span className="text-xs px-2.5 py-1 rounded-full bg-red-600/15 text-red-300 border border-red-500/30">
+                                {myTeamBucket}. Ekip Kadrosu
+                              </span>
+                            )}
+                            {canManage && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startAddToProduction(prod)}
+                                  className="text-xs px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-200 hover:bg-zinc-700"
+                                >
+                                  + Oyuncu Ekle
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteProduction(prod, prodItems.map((a) => a.id))}
+                                  className="text-xs px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 hover:bg-rose-500/25"
+                                >
+                                  Oyunu Sil
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           {(['cast', 'crew'] as const).map((cat) => {
@@ -1845,23 +2117,45 @@ export default function HomePage() {
                       <ul className="space-y-2">
                         {items.map((item) => {
                           const isMine = item.user_id === userId;
+                          const isOpen = selectedAssignmentId === item.id;
+                          const memberName = item.profiles?.full_name || 'Üye';
                           return (
-                            <li
-                              key={item.id}
-                              className={`flex items-center justify-between rounded-xl px-3.5 py-2.5 border text-sm ${
-                                isMine
-                                  ? 'bg-red-600/10 border-red-500/40'
-                                  : 'bg-zinc-800/60 border-zinc-800'
-                              }`}
-                            >
-                              <div>
-                                <p className="font-semibold">{item.title}</p>
-                                <p className="text-xs text-zinc-400">{item.production_name}</p>
-                              </div>
-                              <span className="text-xs font-medium text-zinc-200">
-                                {item.profiles?.full_name || 'Üye'}
-                                {isMine ? ' (Sen)' : ''}
-                              </span>
+                            <li key={item.id}>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedAssignmentId(isOpen ? null : item.id)}
+                                aria-expanded={isOpen}
+                                className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 border text-sm text-left transition ${
+                                  isMine
+                                    ? 'bg-red-600/10 border-red-500/40 hover:border-red-400/70'
+                                    : 'bg-zinc-800/60 border-zinc-800 hover:border-zinc-600'
+                                } ${isOpen ? 'ring-1 ring-zinc-500' : ''}`}
+                              >
+                                <div>
+                                  <p className="font-semibold">{item.title}</p>
+                                  <p className="text-xs text-zinc-400">{item.production_name}</p>
+                                </div>
+                                <span className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+                                  {memberName}
+                                  {isMine ? ' (Sen)' : ''}
+                                  <span className="text-zinc-500">{isOpen ? '▲' : '▼'}</span>
+                                </span>
+                              </button>
+                              {isOpen && userId && (
+                                <AssignmentDetail
+                                  assignmentId={item.id}
+                                  roleTitle={item.title}
+                                  productionName={item.production_name?.trim() || 'Genel Oyun'}
+                                  category={item.category}
+                                  memberName={memberName}
+                                  userId={userId}
+                                  authorName={profile?.full_name?.trim() || 'Üye'}
+                                  canEdit={isMine || canManage || currentRole === 'reji'}
+                                  canModerate={canManage || currentRole === 'reji'}
+                                  canDeleteAssignment={canManage}
+                                  onDeleteAssignment={() => handleDeleteAssignment(item.id)}
+                                />
+                              )}
                             </li>
                           );
                         })}
@@ -2091,13 +2385,20 @@ export default function HomePage() {
                             return (
                               <article
                                 key={n.id}
-                                className="rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 transition"
+                                className={`rounded-2xl bg-zinc-950/90 border p-4 flex flex-col justify-between gap-3 transition ${
+                                  isNewNote(n) ? 'note-new' : 'border-zinc-800 hover:border-zinc-700'
+                                }`}
                               >
                                 <div className="space-y-2.5">
                                   <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
                                     <div className="space-y-1">
-                                      <div className="font-bold text-sm sm:text-base text-zinc-100">
+                                      <div className="flex items-center gap-2 font-bold text-sm sm:text-base text-zinc-100">
                                         {n.author_name}
+                                        {isNewNote(n) && (
+                                          <span className="rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-zinc-950">
+                                            YENİ
+                                          </span>
+                                        )}
                                       </div>
                                       <div className="flex flex-wrap items-center gap-1.5">
                                         <span className="text-[11px] px-2 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 text-zinc-200">

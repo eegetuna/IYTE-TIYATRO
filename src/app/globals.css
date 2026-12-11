@@ -19,6 +19,29 @@
   }
 }
 
+/* Prova notlarında yeni eklenen not için parlayan çerçeve */
+@keyframes note-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.7), 0 0 12px rgba(251, 191, 36, 0.3);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 1), 0 0 28px rgba(251, 191, 36, 0.6);
+  }
+}
+
+.note-new {
+  border-color: rgb(251, 191, 36);
+  animation: note-glow 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-new {
+    animation: none;
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 1), 0 0 20px rgba(251, 191, 36, 0.5);
+  }
+}
+
 body {
   background: var(--background);
   color: var(--foreground);
