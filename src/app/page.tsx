@@ -396,6 +396,17 @@ export default function HomePage() {
       })
     : allProfiles.filter((p) => getTeamBucket(p.role) === myTeamBucket);
 
+  // Atanan kişi yönetmen mi, reji mi, oyuncu mu? Kişinin rolü (1./2. Ekip Yönetmeni, Reji)
+  // veya atamanın başlığı ("Yönetmen", "Reji") belirler.
+  function getStaffKind(a: AssignmentRow): 'director' | 'reji' | null {
+    const role = allProfiles.find((pr) => pr.id === a.user_id)?.role;
+    const t = (a.title || '').toLocaleLowerCase('tr');
+    if (role === 'director_1' || role === 'director_2' || t.includes('yönetmen') || t.includes('yonetmen'))
+      return 'director';
+    if (role === 'reji' || t.includes('reji')) return 'reji';
+    return null;
+  }
+
   // Atamanın ekibi: kayıtlı ekip; yoksa başlık, oyun adı veya atanan kişinin rolünden tahmin.
   function getAssignmentTeam(a: AssignmentRow): '1' | '2' | null {
     const memberProf = allProfiles.find((pr) => pr.id === a.user_id);
@@ -2192,20 +2203,40 @@ export default function HomePage() {
                           const isMine = item.user_id === userId;
                           const isOpen = selectedAssignmentId === item.id;
                           const memberName = item.profiles?.full_name || 'Üye';
+                          const staffKind = getStaffKind(item);
+                          const kindStyle =
+                            staffKind === 'director'
+                              ? 'bg-violet-500/15 border-violet-400/60 hover:border-violet-300 shadow-[0_0_14px_rgba(167,139,250,0.25)]'
+                              : staffKind === 'reji'
+                                ? 'bg-cyan-500/15 border-cyan-400/60 hover:border-cyan-300 shadow-[0_0_14px_rgba(34,211,238,0.25)]'
+                                : isMine
+                                  ? 'bg-red-600/10 border-red-500/40 hover:border-red-400/70'
+                                  : 'bg-zinc-800/60 border-zinc-800 hover:border-zinc-600';
+                          const kindBadge =
+                            staffKind === 'director'
+                              ? { label: 'Yönetmen', cls: 'bg-violet-400 text-zinc-950' }
+                              : staffKind === 'reji'
+                                ? { label: 'Reji', cls: 'bg-cyan-400 text-zinc-950' }
+                                : item.category === 'cast'
+                                  ? { label: 'Oyuncu', cls: 'bg-zinc-700 text-zinc-100' }
+                                  : { label: 'Teknik', cls: 'bg-zinc-700 text-zinc-100' };
                           return (
                             <li key={item.id}>
                               <button
                                 type="button"
                                 onClick={() => setSelectedAssignmentId(isOpen ? null : item.id)}
                                 aria-expanded={isOpen}
-                                className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 border text-sm text-left transition ${
-                                  isMine
-                                    ? 'bg-red-600/10 border-red-500/40 hover:border-red-400/70'
-                                    : 'bg-zinc-800/60 border-zinc-800 hover:border-zinc-600'
-                                } ${isOpen ? 'ring-1 ring-zinc-500' : ''}`}
+                                className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 border text-sm text-left transition ${kindStyle} ${
+                                  isOpen ? 'ring-1 ring-zinc-500' : ''
+                                }`}
                               >
                                 <div>
-                                  <p className="font-semibold">{item.title}</p>
+                                  <p className="flex flex-wrap items-center gap-2 font-semibold">
+                                    {item.title}
+                                    <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${kindBadge.cls}`}>
+                                      {kindBadge.label}
+                                    </span>
+                                  </p>
                                   <p className="text-xs text-zinc-400">{item.production_name}</p>
                                 </div>
                                 <span className="flex items-center gap-2 text-xs font-medium text-zinc-200">
@@ -2226,6 +2257,7 @@ export default function HomePage() {
                                   canEdit={isMine || canManage || currentRole === 'reji'}
                                   canModerate={canManage || currentRole === 'reji'}
                                   canDeleteAssignment={canManage}
+                                  showDetails={!staffKind}
                                   onDeleteAssignment={() => handleDeleteAssignment(item.id)}
                                 />
                               )}

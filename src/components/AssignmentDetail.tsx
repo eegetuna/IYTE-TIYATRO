@@ -36,6 +36,8 @@ type Props = {
   /** Atamanın kendisini silebilir (yönetmen). */
   canDeleteAssignment: boolean;
   onDeleteAssignment: () => void;
+  /** Yönetmen ve reji atamalarında kostüm listesi ve not/fotoğraf bölümü kapalıdır. */
+  showDetails?: boolean;
 };
 
 function friendlyError(message: string): string {
@@ -58,6 +60,7 @@ export default function AssignmentDetail({
   canModerate,
   canDeleteAssignment,
   onDeleteAssignment,
+  showDetails = true,
 }: Props) {
   const [items, setItems] = useState<ChecklistItem[]>([]);
   const [notes, setNotes] = useState<AssignmentNote[]>([]);
@@ -226,6 +229,12 @@ export default function AssignmentDetail({
         <p className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-300">{error}</p>
       )}
 
+      {!showDetails && (
+        <p className="text-xs text-zinc-500">Yönetmen ve reji için kostüm listesi ve not tutulmuyor.</p>
+      )}
+
+      {showDetails && (
+      <>
       <section className="space-y-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold uppercase tracking-wide text-zinc-300">Kostüm ve İhtiyaç Listesi</h3>
@@ -372,6 +381,8 @@ export default function AssignmentDetail({
           </ul>
         )}
       </section>
+      </>
+      )}
     </div>
   );
 }
