@@ -1086,6 +1086,32 @@ export default function HomePage() {
     }
   }
 
+  // Telefonda (özellikle ana ekrana eklenmiş uygulamada) arka plana alınan sayfanın canlı
+  // bağlantısı kesilir ve geri dönüldüğünde sayfa yenilenmez; o arada gelen notlar kaçar.
+  // Uygulama ön plana her geldiğinde ve açıkken dakikada bir verileri yeniden çek.
+  useEffect(() => {
+    if (!userId) return;
+    let lastRefresh = Date.now();
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastRefresh < 5000) return;
+      lastRefresh = Date.now();
+      loadAppData(userId);
+    };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pageshow', refresh);
+    window.addEventListener('online', refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageshow', refresh);
+      window.removeEventListener('online', refresh);
+      window.clearInterval(timer);
+    };
+  }, [userId, loadAppData]);
+
   useEffect(() => {
       if (!userId) return;
   
