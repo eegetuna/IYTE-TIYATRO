@@ -56,6 +56,7 @@ type AssignmentRow = {
   category: 'cast' | 'crew';
   title: string;
   user_id: string;
+  team?: string | null;
   profiles?: { full_name: string } | null;
 };
 
@@ -236,6 +237,7 @@ export default function HomePage() {
   const [directorNoteTeam, setDirectorNoteTeam] = useState<'1' | '2' | 'all'>('1');
   const [exportingReport, setExportingReport] = useState(false);
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
+  const [assignTeam, setAssignTeam] = useState<'1' | '2'>('1');
   // "Yeni not" takibi: kullanıcının notları en son gördüğü an (cihazda saklanır)
   // ve bu ziyarette parlatılacak notlar için başlangıç anı.
   const [notesLastSeen, setNotesLastSeen] = useState<number | null>(null);
@@ -383,10 +385,27 @@ export default function HomePage() {
     showMyAttendance && userId
       ? buildAttendanceReport(visibleSessions, myLogs, [], [userId]).rows[0] ?? null
       : null;
-  // Ekip yönetmenleri sadece kendi ekiplerindeki üyelere rol atayabilir.
+  // Yeni atamanın ekibi: Yönetici formdan seçer, ekip yönetmeni kendi ekibine ekler.
+  const effectiveAssignTeam: '1' | '2' | null = isDirector ? assignTeam : myTeamBucket;
+  // Ekip yönetmenleri sadece kendi ekiplerindeki üyelere rol atayabilir. Yönetici, seçtiği
+  // ekibin üyelerini ve ekibi belli olmayan kişileri görür.
   const assignableProfiles = isDirector
-    ? allProfiles
+    ? allProfiles.filter((p) => {
+        const b = getTeamBucket(p.role);
+        return !b || b === assignTeam;
+      })
     : allProfiles.filter((p) => getTeamBucket(p.role) === myTeamBucket);
+
+  // Atamanın ekibi: kayıtlı ekip; yoksa başlık, oyun adı veya atanan kişinin rolünden tahmin.
+  function getAssignmentTeam(a: AssignmentRow): '1' | '2' | null {
+    const memberProf = allProfiles.find((pr) => pr.id === a.user_id);
+    return (
+      getTeamBucket(a.team) ||
+      getTeamBucket(a.title) ||
+      getTeamBucket(a.production_name) ||
+      getTeamBucket(memberProf?.role)
+    );
+  }
   const assignMemberId = assignableProfiles.some((p) => p.id === selectedMemberId)
     ? selectedMemberId
     : assignableProfiles[0]?.id || '';
@@ -448,7 +467,7 @@ export default function HomePage() {
 
     const { data: assigns } = await supabase
       .from('assignments')
-      .select('id, production_name, category, title, user_id, profiles(full_name)')
+      .select('*, profiles(full_name)')
       .order('created_at', { ascending: false });
     if (assigns) setAssignments(assigns as unknown as AssignmentRow[]);
 
@@ -1266,16 +1285,29 @@ export default function HomePage() {
     e.preventDefault();
     if (!canManage || !roleTitle.trim() || !assignMemberId || !userId) return;
 
-    const { data, error } = await supabase
+    const baseRow = {
+      production_name: prodName.trim() || 'Genel',
+      category,
+      title: roleTitle.trim(),
+      user_id: assignMemberId,
+    };
+    const teamLabel = effectiveAssignTeam ? `${effectiveAssignTeam}. Ekip` : null;
+    let { data, error } = await supabase
       .from('assignments')
-      .insert({
-        production_name: prodName.trim() || 'Genel',
-        category,
-        title: roleTitle.trim(),
-        user_id: assignMemberId,
-      })
-      .select('id, production_name, category, title, user_id, profiles(full_name)')
+      .insert({ ...baseRow, team: teamLabel })
+      .select('*, profiles(full_name)')
       .single();
+
+    // team sütunu Supabase'de henüz yoksa ekipsiz kaydet (supabase/assignments_team.sql).
+    let teamColumnMissing = false;
+    if (error && /team/i.test(error.message) && /column|schema cache/i.test(error.message)) {
+      teamColumnMissing = true;
+      ({ data, error } = await supabase
+        .from('assignments')
+        .insert(baseRow)
+        .select('*, profiles(full_name)')
+        .single());
+    }
 
     if (error) {
       setFeedback({ type: 'error', text: 'Hatalı — Atama eklenemedi: ' + error.message });
@@ -1286,6 +1318,12 @@ export default function HomePage() {
       setAssignments((prev) => [data as unknown as AssignmentRow, ...prev]);
     }
     setRoleTitle('');
+    if (teamColumnMissing) {
+      setFeedback({
+        type: 'error',
+        text: "Atama eklendi ama ekip bilgisi kaydedilemedi: Supabase'de assignments tablosunda team sütunu yok (supabase/assignments_team.sql dosyasını çalıştır).",
+      });
+    }
     await loadAppData(userId);
 
   }
@@ -1323,8 +1361,9 @@ export default function HomePage() {
   }
 
   // Oyunun altına oyuncu eklemek için üstteki formu o oyunla doldurur.
-  function startAddToProduction(prod: string) {
+  function startAddToProduction(prod: string, team: '1' | '2' | null) {
     setProdName(prod);
+    if (team) setAssignTeam(team);
     setCategory('cast');
     const input = document.getElementById('assignment-role-input') as HTMLInputElement | null;
     input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1988,8 +2027,25 @@ export default function HomePage() {
             {canManage && (
               <form
                 onSubmit={handleAddAssignment}
-                className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3"
+                className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-wrap gap-3 [&>*]:min-w-[9rem] [&>*]:flex-1"
               >
+                {isDirector ? (
+                  <select
+                    value={assignTeam}
+                    onChange={(e) => setAssignTeam(e.target.value as '1' | '2')}
+                    aria-label="Oyunun ekibi"
+                    className="rounded-xl bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-sm font-semibold outline-none focus:border-red-500"
+                  >
+                    <option value="1">1. Ekip</option>
+                    <option value="2">2. Ekip</option>
+                  </select>
+                ) : (
+                  myTeamBucket && (
+                    <span className="flex items-center justify-center rounded-xl border border-zinc-700 bg-zinc-800/60 px-3.5 py-2 text-sm font-semibold text-zinc-200">
+                      {myTeamBucket}. Ekip
+                    </span>
+                  )
+                )}
                 <input
                   type="text"
                   placeholder="Oyun / Proje (örn. Hamlet)"
@@ -2040,13 +2096,7 @@ export default function HomePage() {
               const visibleAssignments = assignments.filter((a) => {
                 if (seesAllTeams) return true;
                 if (!myTeamBucket) return false;
-                const memberProf = allProfiles.find((pr) => pr.id === a.user_id);
-                const itemTeam =
-                  getTeamBucket(a.title) ||
-                  getTeamBucket(a.production_name) ||
-                  getTeamBucket(memberProf?.role) ||
-                  getTeamBucket((a as { profiles?: { role?: string | null } }).profiles?.role);
-                return itemTeam === myTeamBucket;
+                return getAssignmentTeam(a) === myTeamBucket;
               });
               const productions = Array.from(
                 new Set(visibleAssignments.map((a) => a.production_name?.trim() || 'Genel Oyun'))
@@ -2070,10 +2120,33 @@ export default function HomePage() {
                     const prodItems = visibleAssignments.filter(
                       (a) => (a.production_name?.trim() || 'Genel Oyun') === prod
                     );
+                    const prodTeams = Array.from(
+                      new Set(prodItems.map((a) => getAssignmentTeam(a)).filter((t): t is '1' | '2' => !!t))
+                    );
+                    const prodTeam = prodTeams.length === 1 ? prodTeams[0] : null;
                     return (
                       <div key={prod} className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
-                          <h2 className="font-bold text-base text-zinc-100">{prod}</h2>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="font-bold text-base text-zinc-100">{prod}</h2>
+                            {seesAllTeams && (
+                              <span
+                                className={`text-xs px-2.5 py-1 rounded-full border font-semibold ${
+                                  prodTeam === '1'
+                                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                    : prodTeam === '2'
+                                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+                                      : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                                }`}
+                              >
+                                {prodTeam
+                                  ? `${prodTeam}. Ekip`
+                                  : prodTeams.length > 1
+                                    ? '1. ve 2. Ekip'
+                                    : 'Ekip belirtilmemiş'}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex flex-wrap items-center gap-2">
                             {!seesAllTeams && myTeamBucket && (
                               <span className="text-xs px-2.5 py-1 rounded-full bg-red-600/15 text-red-300 border border-red-500/30">
@@ -2084,7 +2157,7 @@ export default function HomePage() {
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => startAddToProduction(prod)}
+                                  onClick={() => startAddToProduction(prod, prodTeam)}
                                   className="text-xs px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-200 hover:bg-zinc-700"
                                 >
                                   + Oyuncu Ekle
