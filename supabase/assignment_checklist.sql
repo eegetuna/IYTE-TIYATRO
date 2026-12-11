@@ -25,6 +25,11 @@ create table if not exists public.assignment_notes (
 create index if not exists assignment_items_assignment_idx on public.assignment_items (assignment_id);
 create index if not exists assignment_notes_assignment_idx on public.assignment_notes (assignment_id);
 
+-- Giriş yapmış kullanıcılara tablo izni (yeni Supabase projelerinde otomatik verilmiyor;
+-- eksik olursa "permission denied for table ..." hatası alınır).
+grant select, insert, update, delete on public.assignment_items to authenticated;
+grant select, insert, update, delete on public.assignment_notes to authenticated;
+
 -- Sadece giriş yapmış kullanıcılar erişebilir (kim neyi düzenleyebilir, uygulamada kontrol edilir).
 alter table public.assignment_items enable row level security;
 alter table public.assignment_notes enable row level security;
