@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import AssignmentDetail from '@/components/AssignmentDetail';
 import {
@@ -184,6 +184,20 @@ type NoteRow = {
   image_url?: string | null;
 };
 
+type RsvpRow = {
+  id: string;
+  schedule_id: string;
+  user_id: string;
+  full_name: string | null;
+  status: 'coming' | 'not_coming';
+  updated_at: string;
+};
+
+// Otomatik bildirim kayıtlarının başındaki "[AUTO:...]" etiketini gizler.
+function cleanScheduleTitle(title: string): string {
+  return title.replace(/^\[AUTO:[^\]]*\]\s*/, '');
+}
+
 // Yönetmenin "her iki ekip" için yazdığı notlarda team sütununa yazılan değer.
 const ALL_TEAMS_LABEL = 'Tüm Ekipler';
 export default function HomePage() {
@@ -238,6 +252,9 @@ export default function HomePage() {
   const [exportingReport, setExportingReport] = useState(false);
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
   const [assignTeam, setAssignTeam] = useState<'1' | '2'>('1');
+  const [rsvps, setRsvps] = useState<RsvpRow[]>([]);
+  const [sendingRsvpPushId, setSendingRsvpPushId] = useState<string | null>(null);
+  const rsvpParamHandled = useRef(false);
   // "Yeni not" takibi: kullanıcının notları en son gördüğü an (cihazda saklanır)
   // ve bu ziyarette parlatılacak notlar için başlangıç anı.
   const [notesLastSeen, setNotesLastSeen] = useState<number | null>(null);
@@ -379,6 +396,23 @@ export default function HomePage() {
   }
   const visibleSchedules = schedules.filter((s) => isVisibleToMyTeam(s.title, s.location));
   const visibleSessions = sessions.filter((s) => isVisibleToMyTeam(s.title));
+
+  // 2. Ekip prova katılım onayı
+  function isTeam2Schedule(s: ScheduleRow): boolean {
+    return getTeamBucket(s.title) === '2' || getTeamBucket(s.location) === '2';
+  }
+  const showTeam2Rsvp = isVisibleToMyTeam('2. Ekip');
+  const canRsvp = myTeamBucket === '2';
+  const canSendRsvpPush = isDirector || currentRole === 'director_2';
+  const team2Members = allProfiles.filter((p) => p.role === 'team_2' || p.role === 'director_2');
+  // Başlamasının üzerinden 3 saatten az geçmiş en yakın iki 2. Ekip provası
+  const team2Upcoming =
+    nowMs === 0
+      ? []
+      : schedules
+          .filter((s) => isTeam2Schedule(s) && new Date(s.starts_at).getTime() >= nowMs - 3 * 60 * 60 * 1000)
+          .sort((a, b) => new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime())
+          .slice(0, 2);
   // 1. Ekip üyesinin kendi devam durumu (toplu raporla aynı kural: ilk yoklamasından itibaren).
   const showMyAttendance = currentRole === 'team_1';
   const myAttendance =
@@ -476,6 +510,10 @@ export default function HomePage() {
       .eq('user_id', uid);
     if (mine) setMyLogs(mine as ReportLog[]);
 
+    // 2. Ekip katılım onayları (tablo henüz yoksa sessizce boş kalır).
+    const { data: rsvpRows } = await supabase.from('rehearsal_rsvps').select('*');
+    if (rsvpRows) setRsvps(rsvpRows as RsvpRow[]);
+
     const { data: assigns } = await supabase
       .from('assignments')
       .select('*, profiles(full_name)')
@@ -568,7 +606,73 @@ export default function HomePage() {
       type: 'success',
       text: 'Başarılı — Prova takvime eklendi. Saatine 1 saat kala otomatik bildirim gidecek.',
     });
+    // 2. Ekip provasıysa ekibe hemen katılım onayı bildirimi gönder.
+    if (data && canSendRsvpPush && isTeam2Schedule(data as ScheduleRow)) {
+      await sendRsvpPush((data as ScheduleRow).id, true);
+    }
     await loadAppData(userId);
+  }
+
+  async function setMyRsvp(scheduleId: string, status: 'coming' | 'not_coming', fromNotification = false) {
+    if (!userId) return;
+    const { data, error } = await supabase
+      .from('rehearsal_rsvps')
+      .upsert(
+        {
+          schedule_id: scheduleId,
+          user_id: userId,
+          full_name: profile?.full_name?.trim() || 'Üye',
+          status,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'schedule_id,user_id' }
+      )
+      .select('*')
+      .single();
+    if (error) {
+      setFeedback({ type: 'error', text: 'Hatalı — Katılım kaydedilemedi: ' + error.message });
+      return;
+    }
+    setRsvps((prev) => [
+      ...prev.filter((r) => !(r.schedule_id === scheduleId && r.user_id === userId)),
+      data as RsvpRow,
+    ]);
+    setFeedback({
+      type: 'success',
+      text: fromNotification
+        ? 'Başarılı — Provaya geleceğin kaydedildi. Fikrin değişirse aşağıdan "Gelemeyeceğim"e basabilirsin.'
+        : status === 'coming'
+          ? 'Başarılı — Provaya geleceğin kaydedildi.'
+          : 'Başarılı — Provaya gelemeyeceğin kaydedildi.',
+    });
+  }
+
+  async function sendRsvpPush(scheduleId: string, silent = false) {
+    if (!canSendRsvpPush || sendingRsvpPushId) return;
+    setSendingRsvpPushId(scheduleId);
+    try {
+      const token = (await supabase.auth.getSession()).data.session?.access_token;
+      const res = await fetch('/api/push/team2-rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token || ''}` },
+        body: JSON.stringify({ scheduleId }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload?.ok) throw new Error(payload?.error || 'Bildirim gönderilemedi.');
+      setFeedback({
+        type: 'success',
+        text: silent
+          ? `Başarılı — Prova takvime eklendi ve 2. Ekip'e katılım bildirimi gönderildi (${payload.sent ?? 0} cihaz).`
+          : `Başarılı — 2. Ekip'e katılım bildirimi gönderildi (${payload.sent ?? 0} cihaz).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı — Katılım bildirimi gönderilemedi: ' + (err instanceof Error ? err.message : String(err)),
+      });
+    } finally {
+      setSendingRsvpPushId(null);
+    }
   }
 
   async function handleDeleteSchedule(id: string) {
@@ -796,7 +900,7 @@ export default function HomePage() {
 
       setFeedback({
         type: 'error',
-        text: `Hatalı — Girilen 6 haneli kod (${cleanCode || '-'}) geçersiz. Kayıt başarısız sayıldı.`,
+        text: `Hatalı — Girilen 6 haneli kod (${cleanCode || '-'}) geçersiz. Kodu kontrol edip tekrar deneyebilirsin.`,
       });
       await loadAppData(userId);
       return;
@@ -1086,6 +1190,21 @@ export default function HomePage() {
     }
   }
 
+  // Bildirime dokunarak gelen (/?rsvp=<prova>) 2. Ekip üyesinin katılımını otomatik onayla.
+  useEffect(() => {
+    if (!userId || !profile || rsvpParamHandled.current) return;
+    const scheduleId = new URLSearchParams(window.location.search).get('rsvp');
+    if (!scheduleId) return;
+    rsvpParamHandled.current = true;
+    window.history.replaceState(null, '', window.location.pathname);
+    if (myTeamBucket !== '2') return;
+    void setMyRsvp(scheduleId, 'coming', true);
+    window.setTimeout(() => {
+      document.getElementById('team2-rsvp-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 300);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, profile, myTeamBucket]);
+
   // Telefonda (özellikle ana ekrana eklenmiş uygulamada) arka plana alınan sayfanın canlı
   // bağlantısı kesilir ve geri dönüldüğünde sayfa yenilenmez; o arada gelen notlar kaçar.
   // Uygulama ön plana her geldiğinde ve açıkken dakikada bir verileri yeniden çek.
@@ -1145,6 +1264,11 @@ export default function HomePage() {
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'rehearsal_notes' },
+          () => loadAppData(userId)
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'rehearsal_rsvps' },
           () => loadAppData(userId)
         )
         .subscribe();
@@ -1257,7 +1381,8 @@ export default function HomePage() {
       await fetch('/api/push/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, body, url: '/' }),
+        // Yoklama 1. Ekip içindir: bildirim 2. Ekip'e gitmez.
+        body: JSON.stringify({ title, body, url: '/', team: '1' }),
       });
     } catch {
       // Sessiz geç
@@ -1629,6 +1754,116 @@ export default function HomePage() {
           </div>
         )}
 
+        {showTeam2Rsvp && (team2Upcoming.length > 0 || canSendRsvpPush) && (
+          <div id="team2-rsvp-card" className="bg-zinc-900 border border-sky-500/30 rounded-2xl p-4 space-y-3">
+            <h2 className="font-bold text-sm text-sky-200">2. Ekip Prova Katılımı</h2>
+            {team2Upcoming.length === 0 ? (
+              <p className="text-xs text-zinc-400">
+                Yaklaşan 2. Ekip provası yok. Takvime adında &quot;2. Ekip&quot; geçen bir prova ekleyince ekibe katılım bildirimi otomatik gider.
+              </p>
+            ) : (
+              team2Upcoming.map((sch) => {
+                const list = rsvps.filter((r) => r.schedule_id === sch.id);
+                const coming = list.filter((r) => r.status === 'coming');
+                const notComing = list.filter((r) => r.status === 'not_coming');
+                const responded = new Set(list.map((r) => r.user_id));
+                const pending = team2Members.filter((p) => !responded.has(p.id));
+                const mine = list.find((r) => r.user_id === userId)?.status;
+                const nameOf = (r: RsvpRow) =>
+                  allProfiles.find((p) => p.id === r.user_id)?.full_name || r.full_name || 'Üye';
+                return (
+                  <div key={sch.id} className="rounded-xl bg-zinc-950/70 border border-zinc-800 p-3 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-sm text-zinc-100">{cleanScheduleTitle(sch.title)}</p>
+                        <p className="text-xs text-zinc-400">
+                          {new Date(sch.starts_at).toLocaleString('tr-TR', {
+                            weekday: 'long',
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </p>
+                      </div>
+                      {canSendRsvpPush && (
+                        <button
+                          type="button"
+                          onClick={() => sendRsvpPush(sch.id)}
+                          disabled={sendingRsvpPushId !== null}
+                          className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                        >
+                          {sendingRsvpPushId === sch.id ? 'Gönderiliyor...' : 'Katılım Bildirimi Gönder'}
+                        </button>
+                      )}
+                    </div>
+                    {canRsvp && (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setMyRsvp(sch.id, 'coming')}
+                          aria-pressed={mine === 'coming'}
+                          className={`flex-1 rounded-xl border px-3 py-2 text-sm font-semibold transition ${
+                            mine === 'coming'
+                              ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
+                              : 'border-emerald-600/50 bg-emerald-950/30 text-emerald-300 hover:bg-emerald-900/40'
+                          }`}
+                        >
+                          ✓ Geleceğim
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMyRsvp(sch.id, 'not_coming')}
+                          aria-pressed={mine === 'not_coming'}
+                          className={`flex-1 rounded-xl border px-3 py-2 text-sm font-semibold transition ${
+                            mine === 'not_coming'
+                              ? 'border-rose-400 bg-rose-500 text-zinc-950'
+                              : 'border-rose-600/50 bg-rose-950/30 text-rose-300 hover:bg-rose-900/40'
+                          }`}
+                        >
+                          ✕ Gelemeyeceğim
+                        </button>
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <div className="rounded-lg border border-emerald-600/40 bg-emerald-950/30 p-2.5 space-y-1">
+                        <p className="font-bold text-emerald-300">Gelecek ({coming.length})</p>
+                        {coming.length === 0 ? (
+                          <p className="text-zinc-500">—</p>
+                        ) : (
+                          coming.map((r) => (
+                            <p key={r.id} className="text-zinc-100">{nameOf(r)}{r.user_id === userId ? ' (Sen)' : ''}</p>
+                          ))
+                        )}
+                      </div>
+                      <div className="rounded-lg border border-rose-600/40 bg-rose-950/30 p-2.5 space-y-1">
+                        <p className="font-bold text-rose-300">Gelemeyecek ({notComing.length})</p>
+                        {notComing.length === 0 ? (
+                          <p className="text-zinc-500">—</p>
+                        ) : (
+                          notComing.map((r) => (
+                            <p key={r.id} className="text-zinc-100">{nameOf(r)}{r.user_id === userId ? ' (Sen)' : ''}</p>
+                          ))
+                        )}
+                      </div>
+                      <div className="rounded-lg border border-zinc-700 bg-zinc-900/70 p-2.5 space-y-1">
+                        <p className="font-bold text-zinc-300">Yanıt vermedi ({pending.length})</p>
+                        {pending.length === 0 ? (
+                          <p className="text-zinc-500">—</p>
+                        ) : (
+                          pending.map((p) => (
+                            <p key={p.id} className="text-zinc-400">{p.full_name}{p.id === userId ? ' (Sen)' : ''}</p>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
         <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-bold text-sm text-zinc-200">
@@ -1734,7 +1969,7 @@ export default function HomePage() {
                   className="flex items-center justify-between gap-2 rounded-xl bg-zinc-800/60 border border-zinc-800 px-3.5 py-2 text-xs"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-zinc-100">{item.title}</span>
+                    <span className="font-semibold text-zinc-100">{cleanScheduleTitle(item.title)}</span>
                     {item.location && <span className="text-zinc-400">· {item.location}</span>}
                     <span className="font-mono text-rose-300 bg-red-950/60 border border-red-800/60 px-2 py-0.5 rounded-md">
                       {new Date(item.starts_at).toLocaleString('tr-TR', {

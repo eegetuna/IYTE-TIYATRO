@@ -1,5 +1,12 @@
 import { NextResponse } from 'next/server';
-import { broadcastPushNotification, getAdminSupabase } from '@/lib/pushServer';
+import {
+  broadcastPushNotification,
+  getAdminSupabase,
+  isTeam1Text,
+  isTeam2Text,
+  sendTeam1Push,
+  sendTeam2RsvpPush,
+} from '@/lib/pushServer';
 
 type RecurringRule = {
   key: string;
@@ -116,11 +123,19 @@ export async function GET(request: Request) {
       });
       const locPart = item.location ? ` · Yer: ${item.location}` : '';
 
-      await broadcastPushNotification({
-        title: 'Prova Saati Yaklaşıyor (1 Saat Kaldı)',
-        body: `${item.title} saat ${timeText} itibarıyla başlıyor${locPart}`,
-        url: '/',
-      });
+      if (isTeam2Text(item.title, item.location)) {
+        // 2. Ekip provası: sadece 2. Ekip'e, katılım onayı isteyen bildirim.
+        await sendTeam2RsvpPush(item);
+      } else {
+        const payload = {
+          title: 'Prova Saati Yaklaşıyor (1 Saat Kaldı)',
+          body: `${item.title} saat ${timeText} itibarıyla başlıyor${locPart}`,
+          url: '/',
+        };
+        // 1. Ekip provası 2. Ekip'e gitmez; ekibi belirtilmemiş prova herkese gider.
+        if (isTeam1Text(item.title, item.location)) await sendTeam1Push(payload);
+        else await broadcastPushNotification(payload);
+      }
 
       await supabaseAdmin
         .from('rehearsal_schedules')
@@ -154,18 +169,31 @@ export async function GET(request: Request) {
         rule.rehearsalMinute
       ).padStart(2, '0')}`;
 
-      await broadcastPushNotification({
-        title: 'Prova Saati Yaklaşıyor (1 Saat Kaldı)',
-        body: `${rule.teamLabel} provası saat ${startTimeText} itibarıyla başlıyor.`,
-        url: '/',
-      });
+      // Kayıt provanın gerçek başlangıç saatiyle tutulur (İstanbul UTC+3); 2. Ekip bu kayda
+      // katılım onayı verir.
+      const startsAt = new Date(`${ist.dateKey}T${startTimeText}:00+03:00`).toISOString();
+      const { data: inserted } = await supabaseAdmin
+        .from('rehearsal_schedules')
+        .insert({
+          title: dedupTitle,
+          location: rule.teamLabel,
+          starts_at: startsAt,
+          reminder_sent: true,
+        })
+        .select('id, title, starts_at')
+        .single();
 
-      await supabaseAdmin.from('rehearsal_schedules').insert({
-        title: dedupTitle,
-        location: rule.teamLabel,
-        starts_at: now.toISOString(),
-        reminder_sent: true,
-      });
+      if (inserted && isTeam2Text(rule.teamLabel)) {
+        await sendTeam2RsvpPush(inserted);
+      } else {
+        const payload = {
+          title: 'Prova Saati Yaklaşıyor (1 Saat Kaldı)',
+          body: `${rule.teamLabel} provası saat ${startTimeText} itibarıyla başlıyor.`,
+          url: '/',
+        };
+        if (isTeam1Text(rule.teamLabel)) await sendTeam1Push(payload);
+        else await broadcastPushNotification(payload);
+      }
 
       triggered += 1;
     }
