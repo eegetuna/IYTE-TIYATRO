@@ -71,21 +71,54 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const { data, error } = await getSupabaseAdmin()
-      .from('attendance_logs')
-      .insert({
-        session_id,
-        user_id: user_id ?? null,
-        student_no: String(student_no).trim(),
-        full_name: full_name ?? null,
-        status,
-        excuse,
-        marked_at: marked_at || new Date().toISOString(),
-        ip_address: ipAddress,
-        user_agent: userAgent,
-      })
-      .select('*')
-      .single();
+    const admin = getSupabaseAdmin();
+    const cleanStudentNo = String(student_no).trim();
+    const insertRow = () =>
+      admin
+        .from('attendance_logs')
+        .insert({
+          session_id,
+          user_id: user_id ?? null,
+          student_no: cleanStudentNo,
+          full_name: full_name ?? null,
+          status,
+          excuse,
+          marked_at: marked_at || new Date().toISOString(),
+          ip_address: ipAddress,
+          user_agent: userAgent,
+        })
+        .select('*')
+        .single();
+
+    let { data, error } = await insertRow();
+
+    // Veritabanındaki benzersizlik kuralı hatalı kod denemelerini de sayıyorsa, önceki
+    // hatalı deneme başarılı yoklamayı engeller. Oturum yalnızca BAŞARILI yoklamadan sonra
+    // kilitlenmeli: çakışan kayıtların hepsi hatalı denemeyse onları silip tekrar dene.
+    if (error?.code === '23505' && status !== 'invalid_code') {
+      const conflicts = [];
+      if (user_id) {
+        const { data: byUser } = await admin
+          .from('attendance_logs')
+          .select('id, status')
+          .eq('session_id', session_id)
+          .eq('user_id', user_id);
+        conflicts.push(...(byUser || []));
+      }
+      const { data: byNo } = await admin
+        .from('attendance_logs')
+        .select('id, status')
+        .eq('session_id', session_id)
+        .eq('student_no', cleanStudentNo);
+      conflicts.push(...(byNo || []));
+
+      const hasValidRow = conflicts.some((c) => c.status !== 'invalid_code');
+      const invalidIds = conflicts.filter((c) => c.status === 'invalid_code').map((c) => c.id);
+      if (!hasValidRow && invalidIds.length > 0) {
+        await admin.from('attendance_logs').delete().in('id', invalidIds);
+        ({ data, error } = await insertRow());
+      }
+    }
 
     if (error) {
       if (error.code === '23505') {
