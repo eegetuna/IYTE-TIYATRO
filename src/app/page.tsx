@@ -300,6 +300,7 @@ export default function HomePage() {
   const canAddNotes = !isBoard;
 
   const [notePhotos, setNotePhotos] = useState<NotePhoto[]>([]);
+  const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
   const [uploadedPhotoCount, setUploadedPhotoCount] = useState(0);
   function getNoteTeamBucket(n: any): '1' | '2' | null {
     const direct = getTeamBucket(n?.team);
@@ -779,14 +780,32 @@ export default function HomePage() {
     setFeedback({ type: 'success', text: 'Başarılı – Prova notu kaydedildi.' });
   }
 
-  async function handleDeleteNote(noteId: string) {
-    if (!userId) return;
-    const { error } = await supabase.from('rehearsal_notes').delete().eq('id', noteId);
-    if (error) {
-      setFeedback({ type: 'error', text: 'Hatalı – Not silinemedi: ' + error.message });
-      return;
+  async function handleDeleteNote(note: NoteRow) {
+    if (!userId || deletingNoteId) return;
+    const hasPhotos = !!note.image_url || !!note.image_urls?.length;
+    if (hasPhotos && !window.confirm('Bu not ve fotoğrafları kalıcı olarak silinsin mi?')) return;
+    setDeletingNoteId(note.id);
+    try {
+      const token = (await supabase.auth.getSession()).data.session?.access_token;
+      const res = await fetch('/api/notes/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token || ''}` },
+        body: JSON.stringify({ noteId: note.id }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload?.ok) throw new Error(payload?.error || 'Sunucuya ulaşılamadı.');
+      setNotes((prev) => prev.filter((n) => n.id !== note.id));
+      if (!payload.photosDeleted) {
+        setFeedback({ type: 'error', text: 'Not silindi, ama fotoğrafları depodan silinemedi.' });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı – Not silinemedi: ' + (err instanceof Error ? err.message : String(err)),
+      });
+    } finally {
+      setDeletingNoteId(null);
     }
-    setNotes((prev) => prev.filter((n) => n.id !== noteId));
   }
 
   async function handleCreateSession(e: React.FormEvent) {
@@ -2811,10 +2830,11 @@ export default function HomePage() {
                                     {(n.user_id === userId || canManage) && (
                                       <button
                                         type="button"
-                                        onClick={() => handleDeleteNote(n.id)}
-                                        className="text-rose-400 hover:text-rose-300 text-xs font-semibold shrink-0"
+                                        onClick={() => handleDeleteNote(n)}
+                                        disabled={deletingNoteId !== null}
+                                        className="text-rose-400 hover:text-rose-300 text-xs font-semibold shrink-0 disabled:opacity-50"
                                       >
-                                        Sil
+                                        {deletingNoteId === n.id ? 'Siliniyor...' : 'Sil'}
                                       </button>
                                     )}
                                   </div>
