@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { broadcastPushNotification, sendTeam1Push } from '@/lib/pushServer';
+import { broadcastPushNotification, sendTeam1Push, sendTeam2Push } from '@/lib/pushServer';
 
 export async function POST(request: Request) {
   try {
@@ -8,10 +8,14 @@ export async function POST(request: Request) {
     const message = String(body.body || 'Yeni bildirim');
     const url = String(body.url || '/');
 
-    // team: '1' → 1. Ekip bildirimi, 2. Ekip'e gitmez.
+    // team: '1' → 2. Ekip'e gitmez; '2' → sadece 2. Ekip'e gider; yoksa herkese.
     const payload = { title, body: message, url };
     const result =
-      body.team === '1' ? await sendTeam1Push(payload) : await broadcastPushNotification(payload);
+      body.team === '1'
+        ? await sendTeam1Push(payload)
+        : body.team === '2'
+          ? await sendTeam2Push(payload)
+          : await broadcastPushNotification(payload);
 
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {

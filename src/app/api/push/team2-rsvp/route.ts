@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAdminSupabase, isTeam2Text, sendTeam2RsvpPush } from '@/lib/pushServer';
+import { getAdminSupabase, sendTeam2RsvpPush } from '@/lib/pushServer';
+import { getTeamFromTexts } from '@/lib/teams';
 
 // 2. Ekip provası için "katılımını onayla" bildirimi gönderir.
 // Sadece Yönetici ve 2. Ekip Yönetmeni gönderebilir (giriş jetonu ile doğrulanır).
@@ -40,7 +41,7 @@ export async function POST(req: NextRequest) {
     if (schedErr || !schedule) {
       return NextResponse.json({ ok: false, error: 'Prova bulunamadı.' }, { status: 404 });
     }
-    if (!isTeam2Text(schedule.title, schedule.location)) {
+    if (getTeamFromTexts(schedule.title, schedule.location) !== '2') {
       return NextResponse.json({ ok: false, error: 'Bu prova 2. Ekip provası değil.' }, { status: 400 });
     }
 

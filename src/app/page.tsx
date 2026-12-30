@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
+import { getMemberTeam, getTeamBucket, getTeamFromTexts, type Team } from '@/lib/teams';
 import AssignmentDetail from '@/components/AssignmentDetail';
 import {
   buildAttendanceReport,
@@ -79,6 +80,18 @@ type FeedbackState = {
   type: 'success' | 'error';
   text: string;
 } | null;
+
+/** Cihazın bildirim aboneliğini giriş yapmış üyeye bağlar. */
+async function savePushSubscription(subscription: PushSubscription) {
+  const token = (await supabase.auth.getSession()).data.session?.access_token;
+  const res = await fetch('/api/push/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token || ''}` },
+    body: JSON.stringify(subscription.toJSON()),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload?.ok) throw new Error(payload?.error || 'Abonelik kaydedilemedi.');
+}
 
 function normalizeRole(role: string | null | undefined): NormalizedRole {
   if (role === 'director' || role === 'admin') return 'director';
@@ -281,46 +294,6 @@ export default function HomePage() {
   const canManageSchedule = canManage;
   const canAddNotes = !isBoard;
 
-  function getTeamBucket(value?: string | null): '1' | '2' | null {
-    if (!value) return null;
-    const v = String(value).toLowerCase().trim();
-    if (v === 'team_1' || v === 'director_1' || v === 'reji') return '1';
-    if (v === 'team_2' || v === 'director_2') return '2';
-    if (
-      v === '1' ||
-      v === '1. ekip' ||
-      v === 'ekip 1' ||
-      v === 'team 1' ||
-      v === 'team1' ||
-      v === 'ekip1' ||
-      v.includes('1. ekip') ||
-      v.includes('1.ekip') ||
-      v.includes('ekip 1') ||
-      v.includes('ekip1') ||
-      v.includes('team 1') ||
-      v.includes('team1') ||
-      v.includes('1.ekip') ||
-      /\b1\s*\.\s*ekip\b/.test(v) ||
-      /\bekip\s*1\b/.test(v)
-    ) return '1';
-    if (
-      v === '2' ||
-      v === '2. ekip' ||
-      v === 'ekip 2' ||
-      v === 'team 2' ||
-      v === 'team2' ||
-      v === 'ekip2' ||
-      v.includes('2. ekip') ||
-      v.includes('2.ekip') ||
-      v.includes('ekip 2') ||
-      v.includes('ekip2') ||
-      v.includes('team 2') ||
-      v.includes('team2') ||
-      /\b2\s*\.\s*ekip\b/.test(v) ||
-      /\bekip\s*2\b/.test(v)
-    ) return '2';
-    return null;
-  }
   const [noteImageFile, setNoteImageFile] = useState<File | null>(null);
   const [noteImagePreview, setNoteImagePreview] = useState<string | null>(null);
   function getNoteTeamBucket(n: any): '1' | '2' | null {
@@ -332,13 +305,7 @@ export default function HomePage() {
     const sess = sessions.find((s) => s.id === n?.session_id);
     return getTeamBucket(sess?.title);
   }
-  const myTeamBucket =
-    getTeamBucket(profile?.role) ||
-    assignments
-      .filter((a) => a.user_id === userId)
-      .map((a) => getTeamBucket(a.title) || getTeamBucket(a.production_name))
-      .find(Boolean) ||
-    null;
+  const myTeamBucket = getMemberTeam(userId, profile?.role, assignments);
 
   // Yönetmen her şeyi görür; diğer üyeler yalnızca kendi ekiplerinin notlarını görür.
   // Ekibi belirlenemeyen üye veya ekibi belirlenemeyen not gösterilmez.
@@ -391,7 +358,7 @@ export default function HomePage() {
   // ekipliyse sadece o ekibe (Yönetici ve Yönetim Kurulu hepsini görür).
   function isVisibleToMyTeam(...texts: Array<string | null | undefined>): boolean {
     if (seesAllTeams) return true;
-    const bucket = texts.map((t) => getTeamBucket(t)).find(Boolean) || null;
+    const bucket = getTeamFromTexts(...texts);
     return !bucket || bucket === myTeamBucket;
   }
   const visibleSchedules = schedules.filter((s) => isVisibleToMyTeam(s.title, s.location));
@@ -399,12 +366,12 @@ export default function HomePage() {
 
   // 2. Ekip prova katılım onayı
   function isTeam2Schedule(s: ScheduleRow): boolean {
-    return getTeamBucket(s.title) === '2' || getTeamBucket(s.location) === '2';
+    return getTeamFromTexts(s.title, s.location) === '2';
   }
   const showTeam2Rsvp = isVisibleToMyTeam('2. Ekip');
   const canRsvp = myTeamBucket === '2';
   const canSendRsvpPush = isDirector || currentRole === 'director_2';
-  const team2Members = allProfiles.filter((p) => p.role === 'team_2' || p.role === 'director_2');
+  const team2Members = allProfiles.filter((p) => getMemberTeam(p.id, p.role, assignments) === '2');
   // Başlamasının üzerinden 3 saatten az geçmiş en yakın iki 2. Ekip provası
   const team2Upcoming =
     nowMs === 0
@@ -479,6 +446,18 @@ export default function HomePage() {
       })
       .catch(() => {});
   }, []);
+
+  // Bu telefonda bildirim zaten açıksa aboneliği giriş yapan üyeye bağla; başka bir üyeden
+  // kalan abonelik yüzünden bildirim yanlış ekibe gitmesin.
+  useEffect(() => {
+    if (!userId || typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.ready
+      .then(async (reg) => {
+        const sub = await reg.pushManager?.getSubscription();
+        if (sub) await savePushSubscription(sub);
+      })
+      .catch((err) => console.error('Bildirim aboneliği güncellenemedi', err));
+  }, [userId]);
 
   const loadAppData = useCallback(async (uid: string) => {
     setNotesLastSeen((prev) => prev ?? readNotesLastSeen(uid));
@@ -659,6 +638,14 @@ export default function HomePage() {
       });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok || !payload?.ok) throw new Error(payload?.error || 'Bildirim gönderilemedi.');
+      if (!payload.sent) {
+        const reason = !payload.members
+          ? "2. Ekip'te kayıtlı üye bulunamadı. Üyelerin rolünü veya ekip atamasını kontrol et."
+          : payload.failed
+            ? `${payload.failed} cihaza gönderim başarısız oldu.`
+            : `2. Ekip'teki ${payload.members} üyeden hiçbirinin bildirimi açık değil. Uygulamada "Bildirimleri Aç"a basmaları gerekiyor.`;
+        throw new Error((silent ? 'Prova takvime eklendi, ama: ' : '') + reason);
+      }
       setFeedback({
         type: 'success',
         text: silent
@@ -797,7 +784,8 @@ export default function HomePage() {
 
     await triggerInstantPush(
       'Yeni Prova Yoklaması Açıldı!',
-      `${sessionTitle} yoklaması başladı. Uygulamaya girip yoklamanı verebilirsin.`
+      `${sessionTitle} yoklaması başladı. Uygulamaya girip yoklamanı verebilirsin.`,
+      getTeamBucket(sessionTitle) || '1'
     );
 
     setFeedback({
@@ -998,7 +986,8 @@ export default function HomePage() {
     if (nextStatus === 'open') {
       await triggerInstantPush(
         'Prova Yoklaması Tekrar Açıldı!',
-        `${session.title} yoklaması tekrar aktif.`
+        `${session.title} yoklaması tekrar aktif.`,
+        getTeamBucket(session.title) || '1'
       );
     }
 
@@ -1338,26 +1327,7 @@ export default function HomePage() {
         });
       }
 
-      const subJson = subscription.toJSON();
-      const endpoint = subJson.endpoint;
-      const p256dh = subJson.keys?.p256dh;
-      const auth = subJson.keys?.auth;
-
-      if (!endpoint || !p256dh || !auth) {
-        throw new Error('Cihaz abonelik anahtarları alınamadı.');
-      }
-
-      const { error } = await supabase.from('push_subscriptions').upsert(
-        {
-          user_id: userId,
-          endpoint,
-          p256dh,
-          auth,
-        },
-        { onConflict: 'endpoint' }
-      );
-
-      if (error) throw error;
+      await savePushSubscription(subscription);
 
       setPushEnabled(true);
       setFeedback({
@@ -1376,13 +1346,13 @@ export default function HomePage() {
     }
   }
 
-  async function triggerInstantPush(title: string, body: string) {
+  async function triggerInstantPush(title: string, body: string, team: Team) {
     try {
       await fetch('/api/push/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // Yoklama 1. Ekip içindir: bildirim 2. Ekip'e gitmez.
-        body: JSON.stringify({ title, body, url: '/', team: '1' }),
+        // Başlığında "2. Ekip" geçen yoklama 2. Ekip'e, diğerleri 1. Ekip'e bildirilir.
+        body: JSON.stringify({ title, body, url: '/', team }),
       });
     } catch {
       // Sessiz geç

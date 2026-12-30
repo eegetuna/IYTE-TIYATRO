@@ -1,5 +1,6 @@
 import * as webpush from 'web-push';
 import { createClient } from '@supabase/supabase-js';
+import { getMemberTeam, type TeamAssignment } from '@/lib/teams';
 
 export function getAdminSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -13,11 +14,14 @@ export async function broadcastPushNotification(
     body: string;
     url?: string;
   },
-  /** userIds: sadece bu kullanıcılara; excludeUserIds: bu kullanıcılar hariç herkese. */
+  /**
+   * userIds: sadece bu kullanıcılara; excludeUserIds: bu kullanıcılar hariç herkese
+   * (kime ait olduğu bilinmeyen cihazlar da hariç tutulur).
+   */
   options: { userIds?: string[]; excludeUserIds?: string[] } = {}
 ) {
   if (options.userIds && options.userIds.length === 0) {
-    return { sent: 0, removed: 0 };
+    return { sent: 0, removed: 0, failed: 0 };
   }
   const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
   const privateKey = process.env.VAPID_PRIVATE_KEY;
@@ -34,15 +38,19 @@ export async function broadcastPushNotification(
     .select('id, endpoint, p256dh, auth, user_id');
   if (options.userIds) query = query.in('user_id', options.userIds);
   const { data: allSubs, error } = await query;
-  const excluded = new Set(options.excludeUserIds || []);
-  const subs = (allSubs || []).filter((s: { user_id: string | null }) => !s.user_id || !excluded.has(s.user_id));
+  if (error) throw new Error('Bildirim abonelikleri okunamadı: ' + error.message);
+  const excluded = options.excludeUserIds ? new Set(options.excludeUserIds) : null;
+  const subs = (allSubs || []).filter(
+    (s: { user_id: string | null }) => !excluded || (!!s.user_id && !excluded.has(s.user_id))
+  );
 
-  if (error || !subs || subs.length === 0) {
-    return { sent: 0, removed: 0 };
+  if (subs.length === 0) {
+    return { sent: 0, removed: 0, failed: 0 };
   }
 
   let sent = 0;
   let removed = 0;
+  let failed = 0;
 
   await Promise.all(
     subs.map(async (sub) => {
@@ -66,37 +74,46 @@ export async function broadcastPushNotification(
         if (statusCode === 404 || statusCode === 410) {
           await supabaseAdmin.from('push_subscriptions').delete().eq('id', sub.id);
           removed += 1;
+        } else {
+          failed += 1;
+          console.error('Bildirim gönderilemedi', statusCode, err);
         }
       }
     })
   );
 
-  return { sent, removed };
+  return { sent, removed, failed };
 }
 
-// ---- 2. Ekip prova katılım onayı ----
+// ---- Ekip bildirimleri ----
 
-const TEAM2_ROLES = ['team_2', 'director_2'];
-
-/** Başlıkta veya yerde "2. Ekip" geçen takvim kaydı 2. Ekip provasıdır. */
-export function isTeam2Text(...texts: Array<string | null | undefined>): boolean {
-  return texts.some((t) => !!t && /(^|\D)2\s*\.\s*ekip|ekip\s*2(\D|$)|team\s*_?2/i.test(t));
-}
-
+/**
+ * 2. Ekip üyeleri: rolü 2. Ekip olanlar ve rolü ekip belirtmeyip Roller ve Ekipler'de
+ * 2. Ekip'e atanmış olanlar. Liste okunamazsa hata verir; yoksa bildirim yanlış ekibe giderdi.
+ */
 export async function getTeam2UserIds(): Promise<string[]> {
-  const { data } = await getAdminSupabase().from('profiles').select('id').in('role', TEAM2_ROLES);
-  return (data || []).map((p: { id: string }) => p.id);
+  const admin = getAdminSupabase();
+  const [profiles, assignments] = await Promise.all([
+    admin.from('profiles').select('id, role'),
+    admin.from('assignments').select('*').order('created_at', { ascending: false }),
+  ]);
+  if (profiles.error) throw new Error('Üye listesi okunamadı: ' + profiles.error.message);
+  if (assignments.error) throw new Error('Ekip atamaları okunamadı: ' + assignments.error.message);
+  const rows = (assignments.data || []) as TeamAssignment[];
+  return (profiles.data || [])
+    .filter((p: { id: string; role: string | null }) => getMemberTeam(p.id, p.role, rows) === '2')
+    .map((p: { id: string }) => p.id);
 }
 
-/** Başlıkta veya yerde "1. Ekip" geçen kayıt 1. Ekip içindir. */
-export function isTeam1Text(...texts: Array<string | null | undefined>): boolean {
-  return texts.some((t) => !!t && /(^|\D)1\s*\.\s*ekip|ekip\s*1(\D|$)|team\s*_?1(\D|$)/i.test(t));
-}
-
-/** 1. Ekip bildirimi: 2. Ekip üyeleri (team_2, director_2) hariç herkese gönderilir. */
+/** 1. Ekip bildirimi: 2. Ekip üyeleri hariç herkese gönderilir. */
 export async function sendTeam1Push(payload: { title: string; body: string; url?: string }) {
   const team2 = await getTeam2UserIds();
   return broadcastPushNotification(payload, { excludeUserIds: team2 });
+}
+
+/** 2. Ekip bildirimi: sadece 2. Ekip üyelerine gönderilir. */
+export async function sendTeam2Push(payload: { title: string; body: string; url?: string }) {
+  return broadcastPushNotification(payload, { userIds: await getTeam2UserIds() });
 }
 
 /** 2. Ekip'e "katılımını onayla" bildirimi gönderir; dokununca uygulama katılımı onaylar. */
@@ -111,7 +128,7 @@ export async function sendTeam2RsvpPush(schedule: { id: string; title: string; s
     minute: '2-digit',
   });
   const cleanTitle = schedule.title.replace(/^\[AUTO:[^\]]*\]\s*/, '');
-  return broadcastPushNotification(
+  const result = await broadcastPushNotification(
     {
       title: '2. Ekip Provası — Katılımını Onayla',
       body: `${cleanTitle} · ${when}. Geleceksen bu bildirime dokun.`,
@@ -119,4 +136,5 @@ export async function sendTeam2RsvpPush(schedule: { id: string; title: string; s
     },
     { userIds }
   );
+  return { ...result, members: userIds.length };
 }

@@ -2,11 +2,11 @@ import { NextResponse } from 'next/server';
 import {
   broadcastPushNotification,
   getAdminSupabase,
-  isTeam1Text,
-  isTeam2Text,
   sendTeam1Push,
+  sendTeam2Push,
   sendTeam2RsvpPush,
 } from '@/lib/pushServer';
+import { getTeamBucket, getTeamFromTexts } from '@/lib/teams';
 
 type RecurringRule = {
   key: string;
@@ -123,7 +123,8 @@ export async function GET(request: Request) {
       });
       const locPart = item.location ? ` · Yer: ${item.location}` : '';
 
-      if (isTeam2Text(item.title, item.location)) {
+      const team = getTeamFromTexts(item.title, item.location);
+      if (team === '2') {
         // 2. Ekip provası: sadece 2. Ekip'e, katılım onayı isteyen bildirim.
         await sendTeam2RsvpPush(item);
       } else {
@@ -133,7 +134,7 @@ export async function GET(request: Request) {
           url: '/',
         };
         // 1. Ekip provası 2. Ekip'e gitmez; ekibi belirtilmemiş prova herkese gider.
-        if (isTeam1Text(item.title, item.location)) await sendTeam1Push(payload);
+        if (team === '1') await sendTeam1Push(payload);
         else await broadcastPushNotification(payload);
       }
 
@@ -172,7 +173,7 @@ export async function GET(request: Request) {
       // Kayıt provanın gerçek başlangıç saatiyle tutulur (İstanbul UTC+3); 2. Ekip bu kayda
       // katılım onayı verir.
       const startsAt = new Date(`${ist.dateKey}T${startTimeText}:00+03:00`).toISOString();
-      const { data: inserted } = await supabaseAdmin
+      const { data: inserted, error: insertError } = await supabaseAdmin
         .from('rehearsal_schedules')
         .insert({
           title: dedupTitle,
@@ -183,7 +184,10 @@ export async function GET(request: Request) {
         .select('id, title, starts_at')
         .single();
 
-      if (inserted && isTeam2Text(rule.teamLabel)) {
+      if (insertError) console.error('Otomatik prova kaydı eklenemedi', insertError.message);
+
+      const ruleTeam = getTeamBucket(rule.teamLabel);
+      if (inserted && ruleTeam === '2') {
         await sendTeam2RsvpPush(inserted);
       } else {
         const payload = {
@@ -191,7 +195,8 @@ export async function GET(request: Request) {
           body: `${rule.teamLabel} provası saat ${startTimeText} itibarıyla başlıyor.`,
           url: '/',
         };
-        if (isTeam1Text(rule.teamLabel)) await sendTeam1Push(payload);
+        if (ruleTeam === '1') await sendTeam1Push(payload);
+        else if (ruleTeam === '2') await sendTeam2Push(payload);
         else await broadcastPushNotification(payload);
       }
 
