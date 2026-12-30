@@ -194,8 +194,13 @@ type NoteRow = {
   note_text: string;
   created_at: string;
   team?: string | null;
+  /** Eski notların tek fotoğrafı; yeni notlarda ilk fotoğraf. */
   image_url?: string | null;
+  image_urls?: string[] | null;
 };
+
+/** Not formunda seçilmiş, henüz yüklenmemiş fotoğraf. */
+type NotePhoto = { id: string; file: File; preview: string };
 
 type RsvpRow = {
   id: string;
@@ -294,8 +299,8 @@ export default function HomePage() {
   const canManageSchedule = canManage;
   const canAddNotes = !isBoard;
 
-  const [noteImageFile, setNoteImageFile] = useState<File | null>(null);
-  const [noteImagePreview, setNoteImagePreview] = useState<string | null>(null);
+  const [notePhotos, setNotePhotos] = useState<NotePhoto[]>([]);
+  const [uploadedPhotoCount, setUploadedPhotoCount] = useState(0);
   function getNoteTeamBucket(n: any): '1' | '2' | null {
     const direct = getTeamBucket(n?.team);
     if (direct) return direct;
@@ -668,6 +673,54 @@ export default function HomePage() {
     setSchedules((prev) => prev.filter((item) => item.id !== id));
   }
 
+  function addNotePhotos(files: FileList | null) {
+    const added = Array.from(files || []).map((file) => ({
+      id: Math.random().toString(36).slice(2),
+      file,
+      preview: URL.createObjectURL(file),
+    }));
+    setNotePhotos((prev) => [...prev, ...added]);
+  }
+
+  function removeNotePhoto(photo: NotePhoto) {
+    URL.revokeObjectURL(photo.preview);
+    setNotePhotos((prev) => prev.filter((p) => p.id !== photo.id));
+  }
+
+  function clearNotePhotos() {
+    notePhotos.forEach((p) => URL.revokeObjectURL(p.preview));
+    setNotePhotos([]);
+  }
+
+  /** Fotoğrafları seçilme sırasıyla yükler. Biri yüklenemezse yüklenenleri siler ve hata verir. */
+  async function uploadNotePhotos(photos: NotePhoto[]): Promise<string[]> {
+    setUploadedPhotoCount(0);
+    if (photos.length > 1) {
+      const { error } = await supabase.from('rehearsal_notes').select('image_urls').limit(1);
+      if (error) {
+        throw new Error(
+          /image_urls/.test(error.message)
+            ? "Birden fazla fotoğraf için Supabase'de supabase/rehearsal_notes_images.sql dosyasını çalıştır."
+            : error.message
+        );
+      }
+    }
+    const bucket = supabase.storage.from('note-images');
+    const paths: string[] = [];
+    for (const { file } of photos) {
+      const ext = file.name.split('.').pop() || 'jpg';
+      const filePath = `${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const { error } = await bucket.upload(filePath, file, { upsert: false });
+      if (error) {
+        if (paths.length > 0) await bucket.remove(paths);
+        throw new Error(`"${file.name}" yüklenemedi: ${error.message}`);
+      }
+      paths.push(filePath);
+      setUploadedPhotoCount(paths.length);
+    }
+    return paths.map((path) => bucket.getPublicUrl(path).data.publicUrl);
+  }
+
   async function handleCreateNote(e: React.FormEvent) {
     e.preventDefault();
     if (!canAddNotes || !userId || !noteText.trim() || savingNote) return;
@@ -678,17 +731,16 @@ export default function HomePage() {
       profile?.full_name?.trim() ||
       allProfiles.find((p) => p.id === userId)?.full_name?.trim() ||
       'Üye';
-    let uploadedImageUrl: string | null = null;
-    if (noteImageFile) {
-      const ext = noteImageFile.name.split('.').pop() || 'jpg';
-      const filePath = `${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-      const { error: uploadErr } = await supabase.storage
-        .from('note-images')
-        .upload(filePath, noteImageFile, { upsert: false });
-      if (!uploadErr) {
-        const { data: pub } = supabase.storage.from('note-images').getPublicUrl(filePath);
-        uploadedImageUrl = pub?.publicUrl || null;
-      }
+    let imageUrls: string[] = [];
+    try {
+      imageUrls = await uploadNotePhotos(notePhotos);
+    } catch (err) {
+      setSavingNote(false);
+      setFeedback({
+        type: 'error',
+        text: 'Hatalı – Not kaydedilmedi: ' + (err instanceof Error ? err.message : String(err)),
+      });
+      return;
     }
     const noteTeam = isDirector ? directorNoteTeam : myTeamBucket;
     const assignedTeamLabel =
@@ -703,7 +755,8 @@ export default function HomePage() {
       .from('rehearsal_notes')
       .insert({
         ...(assignedTeamLabel ? { team: assignedTeamLabel } : {}),
-        ...(uploadedImageUrl ? { image_url: uploadedImageUrl } : {}),
+        ...(imageUrls.length > 0 ? { image_url: imageUrls[0] } : {}),
+        ...(imageUrls.length > 1 ? { image_urls: imageUrls } : {}),
         session_id: targetSessionId,
         user_id: userId,
         author_name: authorDisplay,
@@ -719,15 +772,9 @@ export default function HomePage() {
     }
     if (data) {
       setNotes((prev) => [data as NoteRow, ...prev]);
-      setNoteText('');
-      setNoteSceneRef('');
-      setNoteImageFile(null);
-      setNoteImagePreview(null);
-      setFeedback({ type: 'success', text: 'Başarılı - Prova notu kaydedildi.' });
     }
     setNoteText('');
-      setNoteImageFile(null);
-      setNoteImagePreview(null);
+    clearNotePhotos();
     setNoteSceneRef('');
     setFeedback({ type: 'success', text: 'Başarılı – Prova notu kaydedildi.' });
   }
@@ -2572,35 +2619,45 @@ export default function HomePage() {
                   className="rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2 text-sm text-zinc-200 placeholder:text-zinc-500 outline-none focus:border-red-500"
                 />
                 <div className="sm:col-span-2 space-y-2">
-                  <label className="block text-xs text-zinc-400">Fotoğraf Ekle (İsteğe Bağlı)</label>
+                  <label htmlFor="note-photos" className="block text-xs text-zinc-400">
+                    Fotoğraf Ekle (İsteğe Bağlı, birden fazla seçebilirsin)
+                  </label>
                   <input
+                    id="note-photos"
                     type="file"
                     accept="image/*"
+                    multiple
+                    disabled={savingNote}
                     onChange={(e) => {
-                      const f = e.target.files?.[0] || null;
-                      setNoteImageFile(f);
-                      setNoteImagePreview(f ? URL.createObjectURL(f) : null);
+                      addNotePhotos(e.target.files);
+                      // Aynı alandan tekrar seçince öncekilere eklensin.
+                      e.target.value = '';
                     }}
                     className="block w-full text-xs text-zinc-300 file:mr-3 file:rounded-lg file:border-0 file:bg-zinc-800 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-zinc-100 hover:file:bg-zinc-700"
                   />
-                  {noteImagePreview && (
-                    <div className="inline-block">
-                      <img
-                        src={noteImagePreview}
-                        alt="Seçilen görsel önizleme"
-                        className="h-28 rounded-xl border border-zinc-700 object-cover"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNoteImageFile(null);
-                          setNoteImagePreview(null);
-                        }}
-                        className="mt-1 block text-xs text-rose-400 hover:text-rose-300"
-                      >
-                        Görseli kaldır
-                      </button>
-                    </div>
+                  {notePhotos.length > 0 && (
+                    <>
+                      <p className="text-xs text-zinc-300">{notePhotos.length} fotoğraf seçildi</p>
+                      <div className="flex flex-wrap gap-3">
+                        {notePhotos.map((photo, i) => (
+                          <div key={photo.id}>
+                            <img
+                              src={photo.preview}
+                              alt={`Seçilen fotoğraf ${i + 1}`}
+                              className="h-24 w-24 rounded-xl border border-zinc-700 object-cover"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => removeNotePhoto(photo)}
+                              disabled={savingNote}
+                              className="mt-1 block w-full py-1 text-xs text-rose-400 hover:text-rose-300 disabled:opacity-50"
+                            >
+                              Kaldır
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </>
                   )}
                 </div>
                 <textarea
@@ -2618,7 +2675,11 @@ export default function HomePage() {
                   disabled={savingNote}
                   className="rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold px-4 py-2 text-sm transition"
                 >
-                  {savingNote ? 'Kaydediliyor...' : 'Notu Kaydet'}
+                  {!savingNote
+                    ? 'Notu Kaydet'
+                    : uploadedPhotoCount < notePhotos.length
+                      ? `Fotoğraf yükleniyor (${uploadedPhotoCount + 1}/${notePhotos.length})`
+                      : 'Kaydediliyor...'}
                 </button>
               </div>
             </form>
@@ -2717,7 +2778,7 @@ export default function HomePage() {
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           {grp.notesList.map((n) => {
                             const sessTitle = sessions.find((s) => s.id === n.session_id)?.title || 'Genel';
-                            const imgUrl = (n as { image_url?: string | null }).image_url;
+                            const imgUrls = n.image_urls?.length ? n.image_urls : n.image_url ? [n.image_url] : [];
                             return (
                               <article
                                 key={n.id}
@@ -2760,20 +2821,26 @@ export default function HomePage() {
                                   <p className="text-sm text-zinc-200 whitespace-pre-wrap break-words leading-relaxed">
                                     {n.note_text}
                                   </p>
-                                  {imgUrl && (
-                                    <div className="pt-1">
-                                      <a
-                                        href={imgUrl}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="block overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900"
-                                      >
-                                        <img
-                                          src={imgUrl}
-                                          alt="Prova notu görseli"
-                                          className="max-h-64 w-full object-cover hover:opacity-95 transition"
-                                        />
-                                      </a>
+                                  {imgUrls.length > 0 && (
+                                    <div className={imgUrls.length > 1 ? 'grid grid-cols-3 gap-2 pt-1' : 'pt-1'}>
+                                      {imgUrls.map((url, i) => (
+                                        <a
+                                          key={url}
+                                          href={url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="block overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900"
+                                        >
+                                          <img
+                                            src={url}
+                                            alt={`Prova notu görseli ${i + 1}`}
+                                            loading="lazy"
+                                            className={`w-full object-cover hover:opacity-95 transition ${
+                                              imgUrls.length > 1 ? 'aspect-square' : 'max-h-64'
+                                            }`}
+                                          />
+                                        </a>
+                                      ))}
                                     </div>
                                   )}
                                 </div>
